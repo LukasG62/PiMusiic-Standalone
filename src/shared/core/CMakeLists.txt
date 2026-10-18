@@ -6,3 +6,5 @@ add_library(Shared::core ALIAS shared_core)
 target_include_directories(shared_core PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
 )
+
+target_link_libraries(shared_core PUBLIC inih)
