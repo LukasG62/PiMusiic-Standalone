@@ -38,8 +38,8 @@ find_package(Threads REQUIRED)
 find_package(ALSA REQUIRED)
 
 # Structure du projet
-add_subdirectory(src)
 add_subdirectory(external)
+add_subdirectory(src)
 
 if(BUILD_TESTS)
 	add_subdirectory(tests)
