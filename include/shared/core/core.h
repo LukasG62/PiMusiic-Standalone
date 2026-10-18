@@ -7,8 +7,7 @@
 
 #include "common.h"
 #include "pimusiic/ui/base/ui_menu.h"
-#include "shared/inet/request.h"
-#include "shared/inet/mysyscall.h"
+#include "shared/music/music.h"
 #include "shared/event/event.h"
 #include "shared/event/event_queue.h"
 #include "shared/core/logger.h"

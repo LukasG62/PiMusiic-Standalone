@@ -7,6 +7,7 @@
 
 #include "common.h"
 
+#include "signal.h"
 #include "shared/core/core.h"
 #include "pimusiic/core/logic_event_loop.h"
 #include "pimusiic/core/ui_event_loop.h"
@@ -14,8 +15,6 @@
 
 #include "pimusiic/event/event.h"
 #include "pimusiic/ui/base/ui_manager.h"
-#include "shared/inet/request.h"
-#include "shared/inet/mysyscall.h"
 #include "pimusiic/sound/engine/mixer.h"
 #include "pimusiic/sound/io/io_alsa.h"
 
@@ -74,6 +73,7 @@ int main() {
 
     LOG_DEBUG_ASYNC(LOG_MOD_MAIN, "Installing signal handler");
     //install_signal_handler(SIGINT, signal_handler, 0);
+    (void)signal_handler;
     
     // Forcer la fenêtre à être de la taille APP_LINES x APP_COLS
     LOG_DEBUG_ASYNC(LOG_MOD_MAIN, "Resizing terminal to %dx%d", APP_COLS, APP_LINES);
