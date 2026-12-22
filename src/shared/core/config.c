@@ -266,3 +266,42 @@ int config_parse_string(const char* ini_string, config_common_t* common, void* a
     int result = ini_parse_string(ini_string, config_handler, &payload);
     return finalize_config(&payload, "string_buffer", result);
 }
+
+bool config_parse_args(int argc, char *argv[], const char **outConfigPath) {
+    if (outConfigPath) {
+        *outConfigPath = NULL;
+    }
+    if (argc <= 1 || !argv || !outConfigPath) {
+        return false;
+    }
+
+    const char *found = NULL;
+    for (int i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+        if (!arg) return false;
+
+        const char *path = NULL;
+        if (strcmp(arg, "-c") == 0 || strcmp(arg, "--config") == 0) {
+            if (i + 1 >= argc) {
+                return false;
+            }
+            path = argv[++i];
+        } else if (strncmp(arg, "--config=", 9) == 0) {
+            path = arg + 9;
+        } else {
+            return false;
+        }
+
+        if (!path || path[0] == '\0' || found != NULL) {
+            return false;
+        }
+        found = path;
+    }
+
+    if (!found) {
+        return false;
+    }
+
+    *outConfigPath = found;
+    return true;
+}

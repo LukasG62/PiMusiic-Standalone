@@ -1,6 +1,6 @@
 /**
  * @file config.test.c
- * @brief Tests unitaires pour le module de configuration (config)
+ * @brief Tests unitaires pour le module de configuration
  */
 
 #include "unity.h"
@@ -87,7 +87,7 @@ void test_config_file_not_found(void) {
 }
 
 /**
- * @brief Test de parsing valide avec uniquement les champs obligatoires (valeurs optionnelles par défaut)
+ * @brief Test de parsing valide avec uniquement les champs obligatoires
  */
 void test_config_valid_minimal(void) {
     const char* ini = 
@@ -275,6 +275,78 @@ void test_config_error_to_string(void) {
     TEST_ASSERT_NOT_NULL(config_strerror(CONFIG_ERR_INVALID_LOG_LEVEL));
 }
 
+/**
+ * @brief Vérifie le parsing et les cas d'erreur / NULL de config_parse_args.
+ */
+void test_config_parse_args(void) {
+    const char *configPath = NULL;
+    char arg0[] = "pimusiic";
+    char argShort[] = "-c";
+    char argLong[] = "--config";
+    char argEq[] = "--config=config.ini";
+    char argEqEmpty[] = "--config=";
+    char argFile[] = "config.ini";
+    char argFile2[] = "other.ini";
+    char argUnknown[] = "-x";
+    char argEmpty[] = "";
+    char argExtra[] = "extra";
+
+    char *shortArgv[] = {arg0, argShort, argFile, NULL};
+    TEST_ASSERT_TRUE(config_parse_args(3, shortArgv, &configPath));
+    TEST_ASSERT_NOT_NULL(configPath);
+    TEST_ASSERT_EQUAL_STRING("config.ini", configPath);
+
+    configPath = NULL;
+    char *longArgv[] = {arg0, argLong, argFile, NULL};
+    TEST_ASSERT_TRUE(config_parse_args(3, longArgv, &configPath));
+    TEST_ASSERT_NOT_NULL(configPath);
+    TEST_ASSERT_EQUAL_STRING("config.ini", configPath);
+
+    configPath = NULL;
+    char *eqArgv[] = {arg0, argEq, NULL};
+    TEST_ASSERT_TRUE(config_parse_args(2, eqArgv, &configPath));
+    TEST_ASSERT_NOT_NULL(configPath);
+    TEST_ASSERT_EQUAL_STRING("config.ini", configPath);
+
+    char *eqEmptyArgv[] = {arg0, argEqEmpty, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(2, eqEmptyArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *missingLongValArgv[] = {arg0, argLong, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(2, missingLongValArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *missingShortValArgv[] = {arg0, argShort, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(2, missingShortValArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *duplicateArgv[] = {arg0, argShort, argFile, argLong, argFile2, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(5, duplicateArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *extraArgv[] = {arg0, argShort, argFile, argExtra, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(4, extraArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *noOptionArgv[] = {arg0, argFile, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(2, noOptionArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *unknownArgv[] = {arg0, argUnknown, argFile, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(3, unknownArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    char *emptyArgv[] = {arg0, argShort, argEmpty, NULL};
+    TEST_ASSERT_FALSE(config_parse_args(3, emptyArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+
+    TEST_ASSERT_FALSE(config_parse_args(1, shortArgv, &configPath));
+    TEST_ASSERT_NULL(configPath);
+    TEST_ASSERT_FALSE(config_parse_args(3, NULL, &configPath));
+    TEST_ASSERT_NULL(configPath);
+    TEST_ASSERT_FALSE(config_parse_args(3, shortArgv, NULL));
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -292,6 +364,7 @@ int main(void) {
     RUN_TEST(test_config_application_callback);
     RUN_TEST(test_config_from_file_on_disk);
     RUN_TEST(test_config_error_to_string);
+    RUN_TEST(test_config_parse_args);
 
     return UNITY_END();
 }
