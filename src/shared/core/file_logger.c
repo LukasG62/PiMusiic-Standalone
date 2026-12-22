@@ -1,22 +1,35 @@
-#include "shared/core/app_logger.h"
+#include "shared/core/file_logger.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <string.h>
 #include <time.h>
 
-#define LOG_FILE_PATH "pimusiic.log"
+static char logFilePath[256] = "pimusiic.log";
+
+bool file_logger_init(logger_t *logger, log_level_t level, const char *path) {
+    if (!logger || !path || path[0] == '\0') {
+        return false;
+    }
+
+    strncpy(logFilePath, path, sizeof(logFilePath) - 1);
+    logFilePath[sizeof(logFilePath) - 1] = '\0';
+
+    logger_init(logger, level, file_log_callback);
+    return true;
+}
 
 void file_log_callback(log_level_t level, void *data) {
     if (!data) return;
 
-    app_log_data_t *log_data = (app_log_data_t *)data;
+    file_log_data_t *log_data = (file_log_data_t *)data;
 
     char dateStr[25];
     time_t now = time(NULL);
     struct tm *t = localtime(&now);
     strftime(dateStr, sizeof(dateStr), "%Y-%m-%d %H:%M:%S", t);
 
-    FILE *logFile = fopen(LOG_FILE_PATH, "a");
+    FILE *logFile = fopen(logFilePath, "a");
     if (logFile) {
         fprintf(logFile, "[%s][%s][%s] %s: %s\n", 
                 dateStr, 
@@ -31,15 +44,17 @@ void file_log_callback(log_level_t level, void *data) {
     free(log_data);
 }
 
-void app_log_send(log_level_t level, const char *module, const char *func, const char *format, ...) {
+void file_log_send(log_level_t level, const char *module, const char *func, const char *format, ...) {
     logger_t *logger = &appLogger;
 
-    if (!logger->loggerInitialized || level < logger->currentLogLevel) {
+    if (!logger->loggerInitialized || level < logger->currentLogLevel || !format) {
         return;
     }
 
-    app_log_data_t *data = malloc(sizeof(app_log_data_t));
-    CHECK_ALLOC(data);
+    file_log_data_t *data = malloc(sizeof(file_log_data_t));
+    if (!data) {
+        return;
+    }
 
     data->module = module;
     data->func = func;
@@ -55,10 +70,14 @@ void app_log_send(log_level_t level, const char *module, const char *func, const
         va_end(args);
         return;
     }
-    data->message = malloc(size_needed + 1);
-    CHECK_ALLOC(data->message);
+    data->message = malloc((size_t)size_needed + 1);
+    if (!data->message) {
+        free(data);
+        va_end(args);
+        return;
+    }
 
-    vsnprintf(data->message, size_needed + 1, format, args);
+    vsnprintf(data->message, (size_t)size_needed + 1, format, args);
     va_end(args);
 
     logger_log_async(logger, level, (void *)data);

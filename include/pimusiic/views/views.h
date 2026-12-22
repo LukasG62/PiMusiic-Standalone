@@ -8,7 +8,7 @@
 #ifndef UI_VIEWS_H
 #define UI_VIEWS_H
 
-#include "shared/core/core.h"
+#include "pimusiic/core/core.h"
 #include "pimusiic/event/event.h"
 #include "pimusiic/ui/base/ui_view.h"
 #include "pimusiic/ui/base/ui_menu.h"

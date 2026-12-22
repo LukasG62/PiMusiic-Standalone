@@ -2,8 +2,8 @@
  * @file core.h
  * @brief Fichier d'en-tête pour les services centraux de l'application
  */
-#ifndef CORE_H
-#define CORE_H
+#ifndef PIMUSIIC_CORE_CORE_H
+#define PIMUSIIC_CORE_CORE_H
 
 #include "common.h"
 #include "pimusiic/ui/base/ui_menu.h"
@@ -54,4 +54,4 @@ void core_init(event_queue_t *uiQueue, event_queue_t *logicQueue, logger_t *logg
 
 
 
-#endif // CORE_H
+#endif // PIMUSIIC_CORE_CORE_H

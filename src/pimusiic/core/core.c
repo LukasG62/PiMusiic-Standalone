@@ -4,7 +4,7 @@
  * \author Lukas Grando
  */
 
-#include "shared/core/core.h"
+#include "pimusiic/core/core.h"
 
 /**
  * \brief Initialise le cœur de l'application avec ses services
@@ -12,12 +12,14 @@
  * @param ui La file d'événements pour la communication avec l'interface utilisateur
  * @param logic La file d'événements pour la communication avec la logique métier
  * @param logger Le logger à utiliser pour la journalisation
- * @param appContext Le contexte global de l'application à initialiser
+ * @param ctx Le contexte global de l'application à initialiser
  * @note Cette fonction doit être appelée avant de lancer les différents services de l'application
  */
-void core_init(event_queue_t *ui, event_queue_t *logic, logger_t *logger, app_context_t *appContext) {
+void core_init(event_queue_t *ui, event_queue_t *logic, logger_t *logger, app_context_t *ctx) {
 	uiQueue = ui;
 	logicQueue = logic;
-	appLogger = *logger;
-	appContext = appContext;
+	if (logger) {
+		appLogger = *logger;
+	}
+	appContext = ctx;
 }

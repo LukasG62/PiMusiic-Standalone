@@ -8,10 +8,10 @@
 #include "common.h"
 
 #include "signal.h"
-#include "shared/core/core.h"
+#include "pimusiic/core/core.h"
 #include "pimusiic/core/logic_event_loop.h"
 #include "pimusiic/core/ui_event_loop.h"
-#include "shared/core/app_logger.h"
+#include "shared/core/file_logger.h"
 
 #include "pimusiic/event/event.h"
 #include "pimusiic/ui/base/ui_manager.h"
@@ -68,7 +68,7 @@ static void clean_up() {
 int main() {
     atexit(clean_up);
 
-    logger_init(&appLogger, LOG_LEVEL_DEBUG, file_log_callback);
+    file_logger_init(&appLogger, LOG_LEVEL_DEBUG, "pimusiic.log");
     LOG_INFO_ASYNC(LOG_MOD_MAIN, "Application starting...");
 
     LOG_DEBUG_ASYNC(LOG_MOD_MAIN, "Installing signal handler");
