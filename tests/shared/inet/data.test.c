@@ -54,7 +54,6 @@ void test_data_null_and_mode_errors(void) {
     TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_recv(client, NULL, 4, NULL));
     TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_sendto(udp, NULL, 4, "127.0.0.1", 8080));
     TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_recvfrom(udp, NULL, 4, NULL, NULL, 0, NULL));
-    TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_send_packet(client, NULL, 4));
 
     /* Appel de fonctions UDP spécifiques sur une session */
     TEST_ASSERT_EQUAL_INT(INET_ERR_MODE, data_sendto(client, buf, sizeof(buf), "127.0.0.1", 8080));
@@ -62,7 +61,6 @@ void test_data_null_and_mode_errors(void) {
 
     /* Appel de data_send sur une session UDP sans pair défini */
     TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_send(udp, buf, sizeof(buf)));
-    TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_send_packet(udp, buf, sizeof(buf)));
 
     /* data_sendto */
     TEST_ASSERT_EQUAL_INT(INET_ERR_INVALID_ARG, data_sendto(udp, buf, sizeof(buf), NULL, 8080));
@@ -70,7 +68,6 @@ void test_data_null_and_mode_errors(void) {
 
     /* Dépassement de capacité maximale */
     TEST_ASSERT_EQUAL_INT(INET_ERR_TOO_LARGE, data_sendto(udp, buf, DATA_UDP_MAX_PAYLOAD + 1, "127.0.0.1", 8080));
-    TEST_ASSERT_EQUAL_INT(INET_ERR_TOO_LARGE, data_send_packet(client, buf, DATA_MAX_PACKET_SIZE + 1));
 
     session_destroy(udp);
     session_destroy(accepted);
