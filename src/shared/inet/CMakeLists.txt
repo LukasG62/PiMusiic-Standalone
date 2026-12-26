@@ -2,6 +2,7 @@
 set(SHARED_INET_SOURCES
     session.c
     data.c
+    mpp.c
 )
 
 add_library(shared_inet STATIC ${SHARED_INET_SOURCES})
