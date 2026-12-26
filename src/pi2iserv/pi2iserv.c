@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "pi2iserv/commands/cmd_echo.h"
+#include "pi2iserv/commands/cmd_router.h"
 #include "pi2iserv/core/server.h"
 #include "pi2iserv/core/server_config.h"
 #include "shared/core/config.h"
@@ -45,8 +45,11 @@ int main(int argc, char *argv[]) {
     std_logger_init(&appLogger, logger_string_to_level(commonCfg.logging.level));
     LOG_INFO_ASYNC(LOG_MOD_MAIN, "Starting Pi2iServ (config=%s, thread_pool=%d)", configPath, srvCfg.threadPoolSize);
 
+    cmd_router_t router;
+    cmd_router_init_default(&router, NULL, NULL);
+
     server_t server;
-    server_err_t srvErr = server_init(&server, &commonCfg.network, &srvCfg, cmd_echo_handle_client, NULL);
+    server_err_t srvErr = server_init(&server, &commonCfg.network, &srvCfg, cmd_router_handle_client, &router);
     if (srvErr != SERVER_OK) {
         LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to initialize server on %s:%u: %s", commonCfg.network.server_ip, commonCfg.network.server_port, server_strerror(srvErr));
         logger_destroy(&appLogger);
