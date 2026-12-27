@@ -5,7 +5,7 @@
  * Sections gérées en standard :
  * - [Network] : Configuration réseau
  * - [Logging] : Configuration de la journalisation
- * - [Application] : Paramètres spécifiques
+ * - Autres sections : Déléguées au callback applicatif
  */
 #ifndef SHARED_CORE_CONFIG_H
 #define SHARED_CORE_CONFIG_H
@@ -53,12 +53,13 @@ typedef struct {
 } config_common_t;
 
 /**
- * @brief Callback pour parser la section [Application] propre au composant
+ * @brief Callback de parsing des sections applicatives personnalisées
+ * @param section Nom de la section INI
  * @param key Nom du paramètre
  * @param value Valeur du paramètre
  * @param app_config Pointeur vers la structure spécifique du composant
  */
-typedef void (*config_app_parser_fn_t)(const char* key, const char* value, void* app_config);
+typedef void (*config_app_parser_fn_t)(const char *section, const char *key, const char *value, void *app_config);
 
 /**
  * @brief Initialise les valeurs par défaut dans une structure de configuration commune.

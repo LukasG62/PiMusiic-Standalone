@@ -18,7 +18,41 @@ typedef struct {
     int custom_flags;
 } test_app_config_t;
 
-static void test_app_parser(const char* key, const char* value, void* app_config) {
+typedef struct {
+    int callCount;
+    int standardSectionCalls;
+    char appPool[32];
+    char dbPath[64];
+    char customVal[32];
+} test_multi_section_t;
+
+/**
+ * @brief Callback de test vérifiant le routage multi-sections et l'exclusion des sections standard
+ * @param section Nom de la section INI
+ * @param key Clé INI
+ * @param value Valeur INI
+ * @param app_config Contexte test_multi_section_t
+ */
+static void test_multi_section_parser(const char *section, const char *key, const char *value, void *app_config) {
+    test_multi_section_t *ctx = (test_multi_section_t *)app_config;
+    ctx->callCount++;
+
+    if (strcasecmp(section, "Network") == 0 || strcasecmp(section, "Logging") == 0) {
+        ctx->standardSectionCalls++;
+    } else if (strcasecmp(section, "Application") == 0 && strcmp(key, "thread_pool") == 0) {
+        strncpy(ctx->appPool, value, sizeof(ctx->appPool) - 1);
+        ctx->appPool[sizeof(ctx->appPool) - 1] = '\0';
+    } else if (strcasecmp(section, "Database") == 0 && strcmp(key, "path") == 0) {
+        strncpy(ctx->dbPath, value, sizeof(ctx->dbPath) - 1);
+        ctx->dbPath[sizeof(ctx->dbPath) - 1] = '\0';
+    } else if (strcasecmp(section, "Custom") == 0 && strcmp(key, "mode") == 0) {
+        strncpy(ctx->customVal, value, sizeof(ctx->customVal) - 1);
+        ctx->customVal[sizeof(ctx->customVal) - 1] = '\0';
+    }
+}
+
+static void test_app_parser(const char* section, const char* key, const char* value, void* app_config) {
+    (void)section;
     test_app_config_t* cfg = (test_app_config_t*)app_config;
     if (strcasecmp(key, "buffer_size") == 0) {
         cfg->buffer_size = atoi(value);
@@ -347,6 +381,36 @@ void test_config_parse_args(void) {
     TEST_ASSERT_FALSE(config_parse_args(3, shortArgv, NULL));
 }
 
+/**
+ * @brief Vérifie le routage multi-sections au callback custom sans transmettre Network ni Logging
+ */
+void test_config_multi_section_callback(void) {
+    const char *ini =
+        "[Network]\n"
+        "server_ip = 127.0.0.1\n"
+        "server_port = 9000\n"
+        "extra_net = ignored\n"
+        "[Logging]\n"
+        "level = DEBUG\n"
+        "extra_log = ignored\n"
+        "[Application]\n"
+        "thread_pool = 6\n"
+        "[Database]\n"
+        "path = /tmp/test.db\n"
+        "[Custom]\n"
+        "mode = fast\n";
+
+    config_common_t common;
+    test_multi_section_t ctx = {0};
+
+    TEST_ASSERT_EQUAL_INT(CONFIG_SUCCESS, config_parse_string(ini, &common, &ctx, test_multi_section_parser));
+    TEST_ASSERT_EQUAL_INT(0, ctx.standardSectionCalls);
+    TEST_ASSERT_EQUAL_INT(3, ctx.callCount);
+    TEST_ASSERT_EQUAL_STRING("6", ctx.appPool);
+    TEST_ASSERT_EQUAL_STRING("/tmp/test.db", ctx.dbPath);
+    TEST_ASSERT_EQUAL_STRING("fast", ctx.customVal);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -365,6 +429,7 @@ int main(void) {
     RUN_TEST(test_config_from_file_on_disk);
     RUN_TEST(test_config_error_to_string);
     RUN_TEST(test_config_parse_args);
+    RUN_TEST(test_config_multi_section_callback);
 
     return UNITY_END();
 }

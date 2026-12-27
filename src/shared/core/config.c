@@ -32,7 +32,7 @@ typedef struct {
  * @brief Structure pour réunir les informations nécessaires au parsing de configuration
  *      - common_config : pointeur vers la configuration commune
  *      - app_config : pointeur vers la configuration spécifique de l'application
- *      - app_parser : fonction de parsing spécifique pour la section [Application]
+ *      - app_parser : fonction de parsing spécifique pour les sections hors [Network] et [Logging]
  *      - tracker : structure pour suivre les champs obligatoires et valides 
  */
 typedef struct {
@@ -125,9 +125,9 @@ static int config_handler(void* user, const char* section, const char* name, con
         config->logging.file_path[sizeof(config->logging.file_path) - 1] = '\0';
         payload->tracker.log_file = true;
     } 
-    else if (strcasecmp(section, "Application") == 0 || strcasecmp(section, "App") == 0) {
+    else if (strcasecmp(section, "Network") != 0 && strcasecmp(section, "Logging") != 0) {
         if (payload->app_parser && payload->app_config) {
-            payload->app_parser(name, value, payload->app_config);
+            payload->app_parser(section, name, value, payload->app_config);
         }
     }
 
