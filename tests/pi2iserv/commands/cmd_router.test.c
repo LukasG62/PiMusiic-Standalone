@@ -5,6 +5,8 @@
 
 #include "unity.h"
 #include "pi2iserv/commands/cmd_router.h"
+#include "pi2iserv/db/db_core.h"
+#include "pi2iserv/db/db_user.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -372,6 +374,77 @@ void test_cmd_router_auth_routes(void) {
     session_destroy(listener);
 }
 
+/**
+ * @brief Vérifie le routage TCP bout-en-bout de MPP_OP_REGISTER (création, doublon et HAS_TOKEN)
+ */
+void test_cmd_router_register_e2e(void) {
+    db_t *db = NULL;
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_open(":memory:", &db));
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_migrate(db, PI2ISERV_MIGRATIONS_DIR, true));
+
+    cmd_router_t router;
+    cmd_router_init_default(&router, NULL, db);
+
+    uint8_t body[128];
+    mpp_writer_t writer;
+    mpp_writer_init(&writer, body, sizeof(body));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_write_str8(&writer, "alice", 5));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_write_str8(&writer, "pass1234", 8));
+
+    mpp_request_t req = {MPP_OP_REGISTER, false, {0}, body, (uint32_t)writer.offset};
+    mpp_response_t resp = {0};
+    session_t *listener = NULL;
+    session_t *client = NULL;
+    session_t *accepted = NULL;
+
+    open_tcp_pair(&listener, &client, &accepted);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_send_request(client, &req));
+    cmd_router_handle_client(accepted, &router);
+    session_destroy(accepted);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_recv_response(client, &resp));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_CREATED, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0, resp.bodyLen);
+    TEST_ASSERT_NULL(resp.body);
+    mpp_response_destroy(&resp);
+    session_destroy(client);
+    session_destroy(listener);
+
+    db_user_t stored;
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_user_find_by_username(db, "alice", &stored));
+    TEST_ASSERT_EQUAL_INT(0, strncmp(stored.password, "$argon2id$", 10));
+
+    open_tcp_pair(&listener, &client, &accepted);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_send_request(client, &req));
+    cmd_router_handle_client(accepted, &router);
+    session_destroy(accepted);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_recv_response(client, &resp));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_CONFLICT_USER, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0, resp.bodyLen);
+    mpp_response_destroy(&resp);
+    session_destroy(client);
+    session_destroy(listener);
+
+    uint8_t body2[128];
+    mpp_writer_init(&writer, body2, sizeof(body2));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_write_str8(&writer, "charlie", 7));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_write_str8(&writer, "pass1234", 8));
+    mpp_request_t tokReq = {MPP_OP_REGISTER, true, {0x42}, body2, (uint32_t)writer.offset};
+
+    open_tcp_pair(&listener, &client, &accepted);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_send_request(client, &tokReq));
+    cmd_router_handle_client(accepted, &router);
+    session_destroy(accepted);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_recv_response(client, &resp));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_BAD_FRAME, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0, resp.bodyLen);
+    mpp_response_destroy(&resp);
+    session_destroy(client);
+    session_destroy(listener);
+
+    TEST_ASSERT_EQUAL_INT(DB_ERR_NOT_FOUND, db_user_find_by_username(db, "charlie", &stored));
+    db_close(db);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -382,6 +455,8 @@ int main(void) {
     RUN_TEST(test_cmd_router_unknown_opcode);
     RUN_TEST(test_cmd_router_header_errors_and_trailing_bytes);
     RUN_TEST(test_cmd_router_auth_routes);
+    RUN_TEST(test_cmd_router_register_e2e);
 
     return UNITY_END();
 }
+

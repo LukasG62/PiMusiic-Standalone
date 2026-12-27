@@ -4,6 +4,7 @@
 #include <sys/socket.h>
 
 #include "pi2iserv/commands/cmd_ping.h"
+#include "pi2iserv/commands/cmd_register.h"
 
 #define CMD_ROUTER_DRAIN_LIMIT 4096U
 #define CMD_ROUTER_GET_ROUTE(router, opCode) \
@@ -12,7 +13,8 @@
         : NULL)
 
 static const cmd_route_t s_defaultRoutes[CMD_ROUTER_TABLE_SIZE] = {
-    [MPP_OP_PING] = {false, false, cmd_ping_handle}
+    [MPP_OP_PING] = {false, false, cmd_ping_handle},
+    [MPP_OP_REGISTER] = {false, false, cmd_register_handle}
 };
 
 /**
