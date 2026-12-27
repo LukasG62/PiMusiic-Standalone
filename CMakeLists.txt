@@ -36,6 +36,9 @@ if(Curses_FOUND AND NOT TARGET Curses::Curses)
 endif()
 find_package(Threads REQUIRED)
 find_package(ALSA REQUIRED)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium)
 
 # Structure du projet
 add_subdirectory(external)
