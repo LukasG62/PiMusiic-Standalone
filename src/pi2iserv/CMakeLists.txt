@@ -8,10 +8,13 @@ target_include_directories(pi2iserv PRIVATE
 )
 
 add_subdirectory(core)
+add_subdirectory(db)
 add_subdirectory(commands)
 
 target_link_libraries(pi2iserv PRIVATE
     Pi2iServ::core
+    Pi2iServ::db
     Pi2iServ::commands
     Shared::Lib
+    PkgConfig::SODIUM
 )

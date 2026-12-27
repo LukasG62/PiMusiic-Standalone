@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,10 +125,76 @@ static void cmd_ping(const config_network_t *netCfg, const char *args) {
     mpp_response_destroy(&resp);
 }
 
+/**
+ * @brief Envoie une requête MPP REGISTER pour créer un compte utilisateur
+ * @param netCfg Configuration réseau du serveur
+ * @param args Chaîne d'arguments "username, password"
+ */
+static void cmd_register(const config_network_t *netCfg, const char *args) {
+    if (!netCfg) return;
+    if (!args || args[0] == '\0') {
+        print_error("Usage: REGISTER(username, password)");
+        return;
+    }
+
+    char argBuf[CLI_LINE_BUFFER_SIZE];
+    uint8_t body[512];
+    memset(body, 0, sizeof(body));
+    strncpy(argBuf, args, sizeof(argBuf) - 1);
+    argBuf[sizeof(argBuf) - 1] = '\0';
+
+    char *comma = strchr(argBuf, ',');
+    if (!comma) {
+        print_error("Usage: REGISTER(username, password)");
+        goto cleanup;
+    }
+    *comma = '\0';
+
+    char *user = trim_whitespace(argBuf);
+    char *pass = trim_whitespace(comma + 1);
+    size_t userLen = strlen(user);
+    size_t passLen = strlen(pass);
+
+    if (userLen == 0 || userLen > UINT8_MAX || passLen == 0 || passLen > UINT8_MAX) {
+        print_error("Usage: REGISTER(username, password)");
+        goto cleanup;
+    }
+
+    mpp_writer_t writer;
+    mpp_writer_init(&writer, body, sizeof(body));
+    if (mpp_write_str8(&writer, user, userLen) != MPP_OK ||
+        mpp_write_str8(&writer, pass, passLen) != MPP_OK) {
+        print_error("Failed to encode REGISTER payload");
+        goto cleanup;
+    }
+
+    mpp_request_t req = {0};
+    req.opCode = MPP_OP_REGISTER;
+    req.body = body;
+    req.bodyLen = (uint32_t)writer.offset;
+
+    mpp_response_t resp = {0};
+    if (cli_exchange(netCfg, &req, &resp)) {
+        if (resp.status == MPP_STATUS_CREATED) {
+            char msg[64];
+            int n = snprintf(msg, sizeof(msg), "%s (0x%02X)", mpp_status_to_str(resp.status), (unsigned)resp.status);
+            if (n > 0) print_reply(msg, (size_t)n);
+        } else {
+            print_error("%s (0x%02X)", mpp_status_to_str(resp.status), (unsigned)resp.status);
+        }
+    }
+    mpp_response_destroy(&resp);
+
+cleanup:
+    memset(argBuf, 0, sizeof(argBuf));
+    memset(body, 0, sizeof(body));
+}
+
 static void cmd_help(const config_network_t *netCfg, const char *args);
 
 static const cli_command_t s_commands[] = {
     {"PING", "PING", "Check server availability", true, cmd_ping},
+    {"REGISTER", "REGISTER(user, pass)", "Create a new user account", true, cmd_register},
     {"HELP", "HELP", "Display available commands", false, cmd_help},
     {"QUIT", "QUIT", "Exit the CLI", false, NULL},
     {"EXIT", "EXIT", "Exit the CLI", false, NULL}
@@ -139,7 +206,7 @@ static void print_help_section(const char *title, bool serverCmds) {
     printf("%s%s%s%s\n", color(ANSI_BOLD), color(ANSI_YELLOW), title, color(ANSI_RESET));
     for (size_t i = 0; i < s_commandCount; i++) {
         if (s_commands[i].isServerCmd != serverCmds) continue;
-        printf("  %s%-18s%s %s\n", color(ANSI_CYAN), s_commands[i].usage, color(ANSI_RESET), s_commands[i].description);
+        printf("  %s%-22s%s %s\n", color(ANSI_CYAN), s_commands[i].usage, color(ANSI_RESET), s_commands[i].description);
     }
 }
 

@@ -1,11 +1,13 @@
 /**
  * @file pi2iserv.c
  * @brief Serveur de musique MPP
- * @version 1.0
+ * @version 2.0
  * @author Lukas Grando
  */
 
 #include <signal.h>
+#include <sodium.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,12 +15,17 @@
 #include "pi2iserv/commands/cmd_router.h"
 #include "pi2iserv/core/server.h"
 #include "pi2iserv/core/server_config.h"
+#include "pi2iserv/db/db_core.h"
 #include "shared/core/config.h"
 #include "shared/core/std_logger.h"
 
 logger_t appLogger;
 static server_t *s_activeServer = NULL;
 
+/**
+ * @brief Demande l'arrêt propre du serveur sur SIGINT ou SIGTERM
+ * @param sig Numéro du signal reçu
+ */
 static void signal_handler(int sig) {
     if (sig == SIGINT || sig == SIGTERM) {
         server_request_stop(s_activeServer);
@@ -41,17 +48,40 @@ int main(int argc, char *argv[]) {
         config_log_error(cfgErr, configPath);
         return EXIT_FAILURE;
     }
-
     std_logger_init(&appLogger, logger_string_to_level(commonCfg.logging.level));
-    LOG_INFO_ASYNC(LOG_MOD_MAIN, "Starting Pi2iServ (config=%s, thread_pool=%d)", configPath, srvCfg.threadPoolSize);
+    LOG_INFO_ASYNC(LOG_MOD_MAIN, "Starting Pi2iServ (config=%s, thread_pool=%d, db=%s)", configPath, srvCfg.threadPoolSize, srvCfg.database.path);
+
+    if (sodium_init() < 0) {
+        LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to initialize libsodium");
+        logger_destroy(&appLogger);
+        return EXIT_FAILURE;
+    }
+
+    db_t *db = NULL;
+    db_err_t dbErr = db_open(srvCfg.database.path, &db);
+    if (dbErr != DB_OK) {
+        LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to open database '%s': %s", srvCfg.database.path, db_strerror(dbErr));
+        db_close(db);
+        logger_destroy(&appLogger);
+        return EXIT_FAILURE;
+    }
+
+    dbErr = db_migrate(db, srvCfg.database.migrationsDir, srvCfg.database.autoMigrate);
+    if (dbErr != DB_OK) {
+        LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Database migration check/apply failed (dir=%s, auto_migrate=%s): %s",srvCfg.database.migrationsDir, srvCfg.database.autoMigrate ? "true" : "false", db_strerror(dbErr));
+        db_close(db);
+        logger_destroy(&appLogger);
+        return EXIT_FAILURE;
+    }
 
     cmd_router_t router;
-    cmd_router_init_default(&router, NULL, NULL);
+    cmd_router_init_default(&router, NULL, db);
 
     server_t server;
     server_err_t srvErr = server_init(&server, &commonCfg.network, &srvCfg, cmd_router_handle_client, &router);
     if (srvErr != SERVER_OK) {
         LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to initialize server on %s:%u: %s", commonCfg.network.server_ip, commonCfg.network.server_port, server_strerror(srvErr));
+        db_close(db);
         logger_destroy(&appLogger);
         return EXIT_FAILURE;
     }
@@ -71,7 +101,8 @@ int main(int argc, char *argv[]) {
     LOG_INFO_ASYNC(LOG_MOD_MAIN, "Shutting down Pi2iServ...");
     s_activeServer = NULL;
     server_destroy(&server);
+    db_close(db);
     logger_destroy(&appLogger);
-    
+
     return EXIT_SUCCESS;
 }
