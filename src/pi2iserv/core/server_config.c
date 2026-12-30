@@ -41,6 +41,27 @@ static bool parse_bool_value(const char *value, bool *outVal) {
     return false;
 }
 
+/**
+ * @brief Parse un entier non signé strictement positif borné par maxVal
+ * @param value Chaîne source
+ * @param maxVal Borne supérieure autorisée
+ * @param outVal Valeur parsée en sortie
+ * @return true si valide, false sinon
+ */
+static bool parse_positive_u64(const char *value, uint64_t maxVal, uint64_t *outVal) {
+    while (*value && isspace((unsigned char)*value)) value++;
+    if (!isdigit((unsigned char)*value)) return false;
+
+    errno = 0;
+    char *endptr = NULL;
+    unsigned long long parsed = strtoull(value, &endptr, 10);
+    if (errno != 0 || endptr == value || *endptr != '\0') return false;
+    if (parsed == 0ULL || parsed > (unsigned long long)maxVal) return false;
+
+    *outVal = (uint64_t)parsed;
+    return true;
+}
+
 void server_config_init_defaults(server_config_t *config) {
     if (!config) return;
 
@@ -53,6 +74,8 @@ void server_config_init_defaults(server_config_t *config) {
     config->database.migrationsDir[sizeof(config->database.migrationsDir) - 1] = '\0';
 
     config->database.autoMigrate = SERVER_CONFIG_DEFAULT_AUTO_MIGRATE;
+    config->session.ttlSeconds = SERVER_CONFIG_DEFAULT_SESSION_TTL;
+    config->session.maxSessionsPerUser = SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER;
 }
 
 void server_config_app_parser(const char *section, const char *key, const char *value, void *appConfig) {
@@ -78,6 +101,18 @@ void server_config_app_parser(const char *section, const char *key, const char *
             bool parsed = false;
             if (parse_bool_value(value, &parsed)) {
                 cfg->database.autoMigrate = parsed;
+            }
+        }
+    } else if (strcasecmp(section, "Session") == 0) {
+        if (strcasecmp(key, "ttl") == 0) {
+            uint64_t parsed = 0;
+            if (parse_positive_u64(value, UINT32_MAX, &parsed)) {
+                cfg->session.ttlSeconds = (uint32_t)parsed;
+            }
+        } else if (strcasecmp(key, "max_sessions_per_user") == 0) {
+            uint64_t parsed = 0;
+            if (parse_positive_u64(value, (uint64_t)SIZE_MAX, &parsed)) {
+                cfg->session.maxSessionsPerUser = (size_t)parsed;
             }
         }
     }

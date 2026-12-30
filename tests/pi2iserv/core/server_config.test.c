@@ -6,6 +6,7 @@
 #include "unity.h"
 #include "pi2iserv/core/server_config.h"
 
+#include <stdint.h>
 #include <string.h>
 
 void setUp(void) {
@@ -25,6 +26,8 @@ void test_server_config_init_defaults(void) {
     TEST_ASSERT_EQUAL_STRING(SERVER_CONFIG_DEFAULT_DB_PATH, cfg.database.path);
     TEST_ASSERT_EQUAL_STRING(SERVER_CONFIG_DEFAULT_MIGRATIONS_DIR, cfg.database.migrationsDir);
     TEST_ASSERT_EQUAL(SERVER_CONFIG_DEFAULT_AUTO_MIGRATE, cfg.database.autoMigrate);
+    TEST_ASSERT_EQUAL_UINT32(SERVER_CONFIG_DEFAULT_SESSION_TTL, cfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER, cfg.session.maxSessionsPerUser);
 
     server_config_init_defaults(NULL);
 }
@@ -48,6 +51,8 @@ void test_server_config_app_parser_nominal(void) {
     TEST_ASSERT_EQUAL_STRING(SERVER_CONFIG_DEFAULT_DB_PATH, appCfg.database.path);
     TEST_ASSERT_EQUAL_STRING(SERVER_CONFIG_DEFAULT_MIGRATIONS_DIR, appCfg.database.migrationsDir);
     TEST_ASSERT_TRUE(appCfg.database.autoMigrate);
+    TEST_ASSERT_EQUAL_UINT32(SERVER_CONFIG_DEFAULT_SESSION_TTL, appCfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER, appCfg.session.maxSessionsPerUser);
 
     const char *iniCustom =
         "[Network]\n"
@@ -201,6 +206,8 @@ void test_server_config_app_parser_invalid_and_null(void) {
     TEST_ASSERT_EQUAL_STRING(SERVER_CONFIG_DEFAULT_DB_PATH, appCfg.database.path);
     TEST_ASSERT_EQUAL_STRING(SERVER_CONFIG_DEFAULT_MIGRATIONS_DIR, appCfg.database.migrationsDir);
     TEST_ASSERT_TRUE(appCfg.database.autoMigrate);
+    TEST_ASSERT_EQUAL_UINT32(SERVER_CONFIG_DEFAULT_SESSION_TTL, appCfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER, appCfg.session.maxSessionsPerUser);
 
     char longPath[SERVER_CONFIG_PATH_MAX + 32];
     memset(longPath, 'a', sizeof(longPath) - 1);
@@ -213,6 +220,102 @@ void test_server_config_app_parser_invalid_and_null(void) {
     TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_PATH_MAX - 1, strlen(appCfg.database.migrationsDir));
 }
 
+/**
+ * @brief Vérifie le parsing nominal de la section [Session] et son insensibilité à la casse
+ */
+void test_server_config_session_nominal(void) {
+    const char *ini =
+        "[Network]\n"
+        "server_ip = 127.0.0.1\n"
+        "server_port = 5000\n"
+        "[Session]\n"
+        "ttl = 1800\n"
+        "max_sessions_per_user = 3\n";
+
+    config_common_t common;
+    server_config_t appCfg;
+    server_config_init_defaults(&appCfg);
+
+    TEST_ASSERT_EQUAL_INT(CONFIG_SUCCESS,
+                          config_parse_string(ini, &common, &appCfg, server_config_app_parser));
+    TEST_ASSERT_EQUAL_UINT32(1800U, appCfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(3U, appCfg.session.maxSessionsPerUser);
+
+    server_config_init_defaults(&appCfg);
+    server_config_app_parser("session", "TTL", "  7200", &appCfg);
+    server_config_app_parser("SESSION", "MAX_SESSIONS_PER_USER", "\t1", &appCfg);
+    TEST_ASSERT_EQUAL_UINT32(7200U, appCfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(1U, appCfg.session.maxSessionsPerUser);
+
+    server_config_app_parser("Session", "ttl", "1", &appCfg);
+    TEST_ASSERT_EQUAL_UINT32(1U, appCfg.session.ttlSeconds);
+
+    server_config_app_parser("Session", "ttl", "4294967295", &appCfg);
+    TEST_ASSERT_EQUAL_UINT32(UINT32_MAX, appCfg.session.ttlSeconds);
+}
+
+/**
+ * @brief Vérifie le rejet silencieux des valeurs invalides dans [Session]
+ */
+void test_server_config_session_invalid_values(void) {
+    const char *invalidTtls[] = {
+        "0", "-1", "-100", "+60", "", "   ", "abc", "10ms", "3600 ",
+        "4294967296", "99999999999999999999999999999"
+    };
+    const char *invalidMaxSessions[] = {
+        "0", "-1", "-100", "+5", "", "   ", "abc", "5x", "5 ",
+        "99999999999999999999999999999"
+    };
+
+    server_config_t appCfg;
+    for (size_t i = 0; i < sizeof(invalidTtls) / sizeof(invalidTtls[0]); i++) {
+        server_config_init_defaults(&appCfg);
+        server_config_app_parser("Session", "ttl", invalidTtls[i], &appCfg);
+        TEST_ASSERT_EQUAL_UINT32(SERVER_CONFIG_DEFAULT_SESSION_TTL, appCfg.session.ttlSeconds);
+
+        appCfg.session.ttlSeconds = 900U;
+        server_config_app_parser("Session", "ttl", invalidTtls[i], &appCfg);
+        TEST_ASSERT_EQUAL_UINT32(900U, appCfg.session.ttlSeconds);
+    }
+
+    for (size_t i = 0; i < sizeof(invalidMaxSessions) / sizeof(invalidMaxSessions[0]); i++) {
+        server_config_init_defaults(&appCfg);
+        server_config_app_parser("Session", "max_sessions_per_user", invalidMaxSessions[i], &appCfg);
+        TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER, appCfg.session.maxSessionsPerUser);
+
+        appCfg.session.maxSessionsPerUser = 2U;
+        server_config_app_parser("Session", "max_sessions_per_user", invalidMaxSessions[i], &appCfg);
+        TEST_ASSERT_EQUAL_UINT(2U, appCfg.session.maxSessionsPerUser);
+    }
+
+    const char *invalidSessionIni =
+        "[Network]\n"
+        "server_ip = 127.0.0.1\n"
+        "server_port = 5000\n"
+        "[Session]\n"
+        "ttl = -1\n"
+        "max_sessions_per_user = 0\n"
+        "unknown_key = 42\n"
+        "[OtherSection]\n"
+        "ttl = 99\n"
+        "max_sessions_per_user = 99\n";
+
+    config_common_t common;
+    server_config_init_defaults(&appCfg);
+    TEST_ASSERT_EQUAL_INT(CONFIG_SUCCESS,
+                          config_parse_string(invalidSessionIni, &common, &appCfg, server_config_app_parser));
+    TEST_ASSERT_EQUAL_UINT32(SERVER_CONFIG_DEFAULT_SESSION_TTL, appCfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER, appCfg.session.maxSessionsPerUser);
+
+    server_config_app_parser("Session", NULL, "120", &appCfg);
+    server_config_app_parser("Session", "ttl", NULL, &appCfg);
+    server_config_app_parser("Session", "ttl", "120", NULL);
+    server_config_app_parser("Session", "max_sessions_per_user", NULL, &appCfg);
+    server_config_app_parser("Session", "max_sessions_per_user", "2", NULL);
+    TEST_ASSERT_EQUAL_UINT32(SERVER_CONFIG_DEFAULT_SESSION_TTL, appCfg.session.ttlSeconds);
+    TEST_ASSERT_EQUAL_UINT(SERVER_CONFIG_DEFAULT_MAX_SESSIONS_PER_USER, appCfg.session.maxSessionsPerUser);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -221,6 +324,8 @@ int main(void) {
     RUN_TEST(test_server_config_database_nominal);
     RUN_TEST(test_server_config_database_auto_migrate_booleans);
     RUN_TEST(test_server_config_app_parser_invalid_and_null);
+    RUN_TEST(test_server_config_session_nominal);
+    RUN_TEST(test_server_config_session_invalid_values);
 
     return UNITY_END();
 }

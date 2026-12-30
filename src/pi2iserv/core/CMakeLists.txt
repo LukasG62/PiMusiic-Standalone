@@ -7,7 +7,10 @@ target_include_directories(pi2iserv_core PUBLIC
     $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/include>
 )
 
-target_link_libraries(pi2iserv_core PUBLIC
-    Shared::Lib
-    Threads::Threads
+target_link_libraries(pi2iserv_core
+    PUBLIC
+        Shared::Lib
+        Threads::Threads
+    PRIVATE
+        PkgConfig::SODIUM
 )
