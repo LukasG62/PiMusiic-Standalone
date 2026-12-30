@@ -44,10 +44,20 @@ typedef struct {
 /**
  * @brief Initialise un routeur avec les routes par défaut du serveur
  * @param router Routeur à initialiser
- * @param authValidator validateur de token
+ * @param authValidator Validateur de token
  * @param appContext Contexte applicatif transmis aux callbacks
  */
 void cmd_router_init_default(cmd_router_t *router, cmd_auth_fn authValidator, void *appContext);
+
+/**
+ * @brief Valide un token de session MPP
+ * @param token Token d'authentification reçu
+ * @param refreshTtl true pour prolonger le TTL de la session
+ * @param outUserId Identifiant utilisateur résolu en sortie
+ * @param userData Contexte applicatif
+ * @return MPP_STATUS_OK, MPP_STATUS_UNAUTHORIZED, MPP_STATUS_TOKEN_EXPIRED ou MPP_STATUS_INTERNAL_ERROR
+ */
+mpp_status_t cmd_router_auth_validate(const uint8_t token[MPP_TOKEN_SIZE], bool refreshTtl, int64_t *outUserId, void *userData);
 
 /**
  * @brief Callback client pour worker_pool

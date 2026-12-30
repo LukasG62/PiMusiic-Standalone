@@ -3,6 +3,9 @@
 #include <errno.h>
 #include <sys/socket.h>
 
+#include "pi2iserv/commands/cmd_context.h"
+#include "pi2iserv/commands/cmd_login.h"
+#include "pi2iserv/commands/cmd_logout.h"
 #include "pi2iserv/commands/cmd_ping.h"
 #include "pi2iserv/commands/cmd_register.h"
 
@@ -14,7 +17,9 @@
 
 static const cmd_route_t s_defaultRoutes[CMD_ROUTER_TABLE_SIZE] = {
     [MPP_OP_PING] = {false, false, cmd_ping_handle},
-    [MPP_OP_REGISTER] = {false, false, cmd_register_handle}
+    [MPP_OP_REGISTER] = {false, false, cmd_register_handle},
+    [MPP_OP_LOGIN] = {false, false, cmd_login_handle},
+    [MPP_OP_LOGOUT] = {true, false, cmd_logout_handle}
 };
 
 /**
@@ -41,6 +46,13 @@ static void send_protocol_error_and_drain(session_t *client, mpp_status_t status
     }
 }
 
+/**
+ * @brief Dispatche une requête MPP vers son handler après validation d'authentification
+ * @param router Configuration du routeur
+ * @param req Requête MPP décodée
+ * @param resp Réponse MPP à remplir
+ * @return Statut MPP de réponse
+ */
 static mpp_status_t dispatch_request(const cmd_router_t *router, const mpp_request_t *req, mpp_response_t *resp) {
     const cmd_route_t *route = CMD_ROUTER_GET_ROUTE(router, req->opCode);
     if (!route || !route->handler) return MPP_STATUS_UNKNOWN_OPCODE;
@@ -64,6 +76,19 @@ void cmd_router_init_default(cmd_router_t *router, cmd_auth_fn authValidator, vo
     router->routes = &s_defaultRoutes;
     router->authValidator = authValidator;
     router->appContext = appContext;
+}
+
+mpp_status_t cmd_router_auth_validate(const uint8_t token[MPP_TOKEN_SIZE], bool refreshTtl, int64_t *outUserId, void *userData) {
+    const cmd_context_t *ctx = (const cmd_context_t *)userData;
+    if (!token || !outUserId || !ctx || !ctx->sessions) return MPP_STATUS_INTERNAL_ERROR;
+
+    session_store_err_t err = session_store_validate(ctx->sessions, token, refreshTtl, outUserId);
+    switch (err) {
+        case SESSION_STORE_OK: return MPP_STATUS_OK;
+        case SESSION_STORE_ERR_NOT_FOUND: return MPP_STATUS_UNAUTHORIZED;
+        case SESSION_STORE_ERR_EXPIRED: return MPP_STATUS_TOKEN_EXPIRED;
+        default: return MPP_STATUS_INTERNAL_ERROR;
+    }
 }
 
 void cmd_router_handle_client(session_t *client, void *userData) {

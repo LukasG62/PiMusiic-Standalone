@@ -4,13 +4,20 @@
  */
 
 #include "unity.h"
+#include "pi2iserv/commands/cmd_context.h"
 #include "pi2iserv/commands/cmd_router.h"
+#include "pi2iserv/core/session_store.h"
 #include "pi2iserv/db/db_core.h"
 #include "pi2iserv/db/db_user.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+
+typedef struct {
+    uint64_t nowMs;
+} router_mock_clock_t;
 
 typedef struct {
     int authCalls;
@@ -52,6 +59,81 @@ static mpp_status_t mock_handler(const mpp_request_t *req, mpp_response_t *resp,
         resp->bodyLen = sizeof(payload);
     }
     return ctx->handlerStatus;
+}
+
+/**
+ * @brief Horloge mockée déterministe en millisecondes
+ * @param userData Pointeur vers router_mock_clock_t
+ * @return Horodatage courant en millisecondes
+ */
+static uint64_t router_mock_clock_now(void *userData) {
+    const router_mock_clock_t *clk = (const router_mock_clock_t *)userData;
+    return clk->nowMs;
+}
+
+/**
+ * @brief Envoie une requête MPP sur une paire TCP éphémère et reçoit la réponse du routeur
+ * @param router Routeur MPP à solliciter
+ * @param req Requête à transmettre
+ * @param outResp Réponse reçue en sortie
+ */
+static void send_mpp_over_tcp(cmd_router_t *router, const mpp_request_t *req, mpp_response_t *outResp) {
+    session_t *listener = NULL;
+    session_t *client = NULL;
+    session_t *accepted = NULL;
+    open_tcp_pair(&listener, &client, &accepted);
+
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_send_request(client, req));
+    cmd_router_handle_client(accepted, router);
+    session_destroy(accepted);
+
+    memset(outResp, 0, sizeof(*outResp));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_recv_response(client, outResp));
+    session_destroy(client);
+    session_destroy(listener);
+}
+
+/**
+ * @brief Encode un payload username (str8) + password (str8)
+ * @param user Nom d'utilisateur
+ * @param pass Mot de passe
+ * @param outBuf Buffer destination
+ * @param outCap Capacité du buffer
+ * @return Nombre d'octets écrits
+ */
+static uint32_t encode_auth_payload(const char *user, const char *pass, uint8_t *outBuf, size_t outCap) {
+    mpp_writer_t writer;
+    mpp_writer_init(&writer, outBuf, outCap);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_write_str8(&writer, user, strlen(user)));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_write_str8(&writer, pass, strlen(pass)));
+    return (uint32_t)writer.offset;
+}
+
+/**
+ * @brief Handler authentifié renvoyant authUserId en u32 Big Endian dans la réponse
+ * @param req Requête MPP reçue
+ * @param resp Réponse MPP à remplir
+ * @param authUserId Identifiant utilisateur authentifié
+ * @param userData Contexte applicatif inutilisé
+ * @return MPP_STATUS_OK ou MPP_STATUS_INTERNAL_ERROR
+ */
+static mpp_status_t echo_auth_user_handler(const mpp_request_t *req, mpp_response_t *resp, int64_t authUserId, void *userData) {
+    (void)req;
+    (void)userData;
+
+    uint8_t *buf = malloc(4U);
+    if (!buf) return MPP_STATUS_INTERNAL_ERROR;
+
+    mpp_writer_t writer;
+    mpp_writer_init(&writer, buf, 4U);
+    if (mpp_write_u32(&writer, (uint32_t)authUserId) != MPP_OK) {
+        free(buf);
+        return MPP_STATUS_INTERNAL_ERROR;
+    }
+
+    resp->body = buf;
+    resp->bodyLen = 4U;
+    return MPP_STATUS_OK;
 }
 
 void setUp(void) {
@@ -382,8 +464,9 @@ void test_cmd_router_register_e2e(void) {
     TEST_ASSERT_EQUAL_INT(DB_OK, db_open(":memory:", &db));
     TEST_ASSERT_EQUAL_INT(DB_OK, db_migrate(db, PI2ISERV_MIGRATIONS_DIR, true));
 
+    cmd_context_t cmdCtx = {db, NULL};
     cmd_router_t router;
-    cmd_router_init_default(&router, NULL, db);
+    cmd_router_init_default(&router, NULL, &cmdCtx);
 
     uint8_t body[128];
     mpp_writer_t writer;
@@ -445,6 +528,237 @@ void test_cmd_router_register_e2e(void) {
     db_close(db);
 }
 
+/**
+ * @brief Vérifie cmd_router_auth_validate en isolation (gardes NULL, valide, inconnu, expiré)
+ */
+void test_cmd_router_auth_validate_unit(void) {
+    session_store_t *sessions = NULL;
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_create(10, 5, &sessions));
+
+    router_mock_clock_t clk = {5000ULL};
+    session_store_set_clock(sessions, router_mock_clock_now, &clk);
+
+    cmd_context_t ctx = {NULL, sessions};
+    cmd_context_t noSessionsCtx = {NULL, NULL};
+    uint8_t token[MPP_TOKEN_SIZE] = {0};
+    int64_t uid = 0;
+
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_INTERNAL_ERROR, cmd_router_auth_validate(NULL, false, &uid, &ctx));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_INTERNAL_ERROR, cmd_router_auth_validate(token, false, NULL, &ctx));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_INTERNAL_ERROR, cmd_router_auth_validate(token, false, &uid, NULL));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_INTERNAL_ERROR, cmd_router_auth_validate(token, false, &uid, &noSessionsCtx));
+
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_UNAUTHORIZED, cmd_router_auth_validate(token, false, &uid, &ctx));
+
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_issue(sessions, 77, token, NULL));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_OK, cmd_router_auth_validate(token, false, &uid, &ctx));
+    TEST_ASSERT_EQUAL_INT64(77, uid);
+
+    clk.nowMs = 15000ULL;
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_TOKEN_EXPIRED, cmd_router_auth_validate(token, false, &uid, &ctx));
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_UNAUTHORIZED, cmd_router_auth_validate(token, false, &uid, &ctx));
+
+    session_store_destroy(sessions);
+}
+
+/**
+ * @brief Vérifie le cycle E2E TCP REGISTER -> LOGIN -> LOGOUT -> second LOGOUT
+ */
+void test_cmd_router_auth_e2e_register_login_logout(void) {
+    db_t *db = NULL;
+    session_store_t *sessions = NULL;
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_open(":memory:", &db));
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_migrate(db, PI2ISERV_MIGRATIONS_DIR, true));
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_create(60, 5, &sessions));
+
+    router_mock_clock_t clk = {50000ULL};
+    session_store_set_clock(sessions, router_mock_clock_now, &clk);
+
+    cmd_context_t cmdCtx = {db, sessions};
+    cmd_router_t router;
+    cmd_router_init_default(&router, cmd_router_auth_validate, &cmdCtx);
+
+    uint8_t creds[128];
+    uint32_t credsLen = encode_auth_payload("bob", "secret42", creds, sizeof(creds));
+    mpp_response_t resp = {0};
+
+    mpp_request_t regReq = {MPP_OP_REGISTER, false, {0}, creds, credsLen};
+    send_mpp_over_tcp(&router, &regReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_CREATED, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    mpp_request_t loginReq = {MPP_OP_LOGIN, false, {0}, creds, credsLen};
+    send_mpp_over_tcp(&router, &loginReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_OK, resp.status);
+    TEST_ASSERT_NOT_NULL(resp.body);
+    TEST_ASSERT_EQUAL_UINT32(MPP_TOKEN_SIZE + 4U, resp.bodyLen);
+
+    uint8_t token[MPP_TOKEN_SIZE] = {0};
+    uint32_t ttl = 0;
+    mpp_reader_t reader;
+    mpp_reader_init(&reader, resp.body, resp.bodyLen);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_read_bytes(&reader, token, MPP_TOKEN_SIZE));
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_read_u32(&reader, &ttl));
+    TEST_ASSERT_EQUAL_UINT(0U, mpp_reader_remaining(&reader));
+    TEST_ASSERT_EQUAL_UINT32(60U, ttl);
+    mpp_response_destroy(&resp);
+
+    mpp_request_t logoutReq = {MPP_OP_LOGOUT, true, {0}, NULL, 0};
+    memcpy(logoutReq.token, token, MPP_TOKEN_SIZE);
+    send_mpp_over_tcp(&router, &logoutReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_OK, resp.status);
+    TEST_ASSERT_NULL(resp.body);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    send_mpp_over_tcp(&router, &logoutReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_UNAUTHORIZED, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    session_store_destroy(sessions);
+    db_close(db);
+}
+
+/**
+ * @brief Vérifie les cas d'erreur E2E TCP sur LOGIN et LOGOUT (HAS_TOKEN, absence token, expiration, payload)
+ */
+void test_cmd_router_login_and_logout_error_cases_e2e(void) {
+    db_t *db = NULL;
+    session_store_t *sessions = NULL;
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_open(":memory:", &db));
+    TEST_ASSERT_EQUAL_INT(DB_OK, db_migrate(db, PI2ISERV_MIGRATIONS_DIR, true));
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_create(30, 5, &sessions));
+
+    router_mock_clock_t clk = {10000ULL};
+    session_store_set_clock(sessions, router_mock_clock_now, &clk);
+
+    cmd_context_t cmdCtx = {db, sessions};
+    cmd_router_t router;
+    cmd_router_init_default(&router, cmd_router_auth_validate, &cmdCtx);
+
+    uint8_t creds[128];
+    uint32_t credsLen = encode_auth_payload("bob", "secret42", creds, sizeof(creds));
+    mpp_response_t resp = {0};
+
+    mpp_request_t regReq = {MPP_OP_REGISTER, false, {0}, creds, credsLen};
+    send_mpp_over_tcp(&router, &regReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_CREATED, resp.status);
+    mpp_response_destroy(&resp);
+
+    mpp_request_t loginWithTokenReq = {MPP_OP_LOGIN, true, {0x11}, creds, credsLen};
+    send_mpp_over_tcp(&router, &loginWithTokenReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_BAD_FRAME, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    TEST_ASSERT_EQUAL_UINT(0U, session_store_count(sessions));
+    mpp_response_destroy(&resp);
+
+    mpp_request_t logoutNoTokenReq = {MPP_OP_LOGOUT, false, {0}, NULL, 0};
+    send_mpp_over_tcp(&router, &logoutNoTokenReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_UNAUTHORIZED, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    mpp_request_t loginReq = {MPP_OP_LOGIN, false, {0}, creds, credsLen};
+    send_mpp_over_tcp(&router, &loginReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_OK, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(MPP_TOKEN_SIZE + 4U, resp.bodyLen);
+
+    uint8_t token[MPP_TOKEN_SIZE] = {0};
+    memcpy(token, resp.body, MPP_TOKEN_SIZE);
+    mpp_response_destroy(&resp);
+
+    uint8_t extraByte = 0x7F;
+    mpp_request_t logoutBadBodyReq = {MPP_OP_LOGOUT, true, {0}, &extraByte, 1};
+    memcpy(logoutBadBodyReq.token, token, MPP_TOKEN_SIZE);
+    send_mpp_over_tcp(&router, &logoutBadBodyReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_BAD_FRAME, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    int64_t uid = 0;
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_validate(sessions, token, false, &uid));
+    TEST_ASSERT_GREATER_THAN_INT64(0, uid);
+
+    clk.nowMs = 10000ULL + 30000ULL;
+    mpp_request_t logoutExpiredReq = {MPP_OP_LOGOUT, true, {0}, NULL, 0};
+    memcpy(logoutExpiredReq.token, token, MPP_TOKEN_SIZE);
+    send_mpp_over_tcp(&router, &logoutExpiredReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_TOKEN_EXPIRED, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    send_mpp_over_tcp(&router, &logoutExpiredReq, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_UNAUTHORIZED, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(0U, resp.bodyLen);
+    mpp_response_destroy(&resp);
+
+    session_store_destroy(sessions);
+    db_close(db);
+}
+
+/**
+ * @brief Vérifie le rafraîchissement effectif du TTL via cmd_router_auth_validate sur route authentifiée
+ */
+void test_cmd_router_auth_validate_refresh_ttl_e2e(void) {
+    session_store_t *sessions = NULL;
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_create(10, 5, &sessions));
+
+    router_mock_clock_t clk = {10000ULL};
+    session_store_set_clock(sessions, router_mock_clock_now, &clk);
+
+    const cmd_route_t routes[CMD_ROUTER_TABLE_SIZE] = {
+        [MPP_OP_LIST_MUSIC] = {true, true, echo_auth_user_handler},
+        [MPP_OP_GET_MUSIC] = {true, false, echo_auth_user_handler}
+    };
+    cmd_context_t cmdCtx = {NULL, sessions};
+    cmd_router_t router = {&routes, cmd_router_auth_validate, &cmdCtx};
+
+    uint8_t tRefresh[MPP_TOKEN_SIZE] = {0};
+    uint8_t tNoRefresh[MPP_TOKEN_SIZE] = {0};
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_issue(sessions, 42, tRefresh, NULL));
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_issue(sessions, 84, tNoRefresh, NULL));
+
+    clk.nowMs = 16000ULL;
+    mpp_request_t reqRefresh = {MPP_OP_LIST_MUSIC, true, {0}, NULL, 0};
+    memcpy(reqRefresh.token, tRefresh, MPP_TOKEN_SIZE);
+    mpp_response_t resp = {0};
+    send_mpp_over_tcp(&router, &reqRefresh, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_OK, resp.status);
+    TEST_ASSERT_EQUAL_UINT32(4U, resp.bodyLen);
+
+    uint32_t echoedId = 0;
+    mpp_reader_t reader;
+    mpp_reader_init(&reader, resp.body, resp.bodyLen);
+    TEST_ASSERT_EQUAL_INT(MPP_OK, mpp_read_u32(&reader, &echoedId));
+    TEST_ASSERT_EQUAL_UINT32(42U, echoedId);
+    mpp_response_destroy(&resp);
+
+    mpp_request_t reqNoRefresh = {MPP_OP_GET_MUSIC, true, {0}, NULL, 0};
+    memcpy(reqNoRefresh.token, tNoRefresh, MPP_TOKEN_SIZE);
+    send_mpp_over_tcp(&router, &reqNoRefresh, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_OK, resp.status);
+    mpp_response_destroy(&resp);
+
+    clk.nowMs = 20000ULL;
+    send_mpp_over_tcp(&router, &reqNoRefresh, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_TOKEN_EXPIRED, resp.status);
+    mpp_response_destroy(&resp);
+
+    clk.nowMs = 25999ULL;
+    int64_t uid = 0;
+    TEST_ASSERT_EQUAL_INT(SESSION_STORE_OK, session_store_validate(sessions, tRefresh, false, &uid));
+    TEST_ASSERT_EQUAL_INT64(42, uid);
+
+    clk.nowMs = 26000ULL;
+    send_mpp_over_tcp(&router, &reqRefresh, &resp);
+    TEST_ASSERT_EQUAL_INT(MPP_STATUS_TOKEN_EXPIRED, resp.status);
+    mpp_response_destroy(&resp);
+
+    session_store_destroy(sessions);
+}
+
 int main(void) {
     UNITY_BEGIN();
 
@@ -456,6 +770,10 @@ int main(void) {
     RUN_TEST(test_cmd_router_header_errors_and_trailing_bytes);
     RUN_TEST(test_cmd_router_auth_routes);
     RUN_TEST(test_cmd_router_register_e2e);
+    RUN_TEST(test_cmd_router_auth_validate_unit);
+    RUN_TEST(test_cmd_router_auth_e2e_register_login_logout);
+    RUN_TEST(test_cmd_router_login_and_logout_error_cases_e2e);
+    RUN_TEST(test_cmd_router_auth_validate_refresh_ttl_e2e);
 
     return UNITY_END();
 }
