@@ -12,12 +12,16 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "pi2iserv/commands/cmd_router.h"
-#include "pi2iserv/core/server.h"
-#include "pi2iserv/core/server_config.h"
-#include "pi2iserv/db/db_core.h"
 #include "shared/core/config.h"
 #include "shared/core/std_logger.h"
+#include "pi2iserv/core/server.h"
+#include "pi2iserv/core/server_config.h"
+#include "pi2iserv/core/session_store.h"
+
+#include "pi2iserv/db/db_core.h"
+
+#include "pi2iserv/commands/cmd_context.h"
+#include "pi2iserv/commands/cmd_router.h"
 
 logger_t appLogger;
 static server_t *s_activeServer = NULL;
@@ -49,7 +53,7 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
     std_logger_init(&appLogger, logger_string_to_level(commonCfg.logging.level));
-    LOG_INFO_ASYNC(LOG_MOD_MAIN, "Starting Pi2iServ (config=%s, thread_pool=%d, db=%s)", configPath, srvCfg.threadPoolSize, srvCfg.database.path);
+    LOG_INFO_ASYNC(LOG_MOD_MAIN, "Starting Pi2iServ (config=%s, thread_pool=%d, db=%s, session_ttl=%u, max_sessions_per_user=%zu)", configPath, srvCfg.threadPoolSize, srvCfg.database.path, srvCfg.session.ttlSeconds, srvCfg.session.maxSessionsPerUser);
 
     if (sodium_init() < 0) {
         LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to initialize libsodium");
@@ -74,13 +78,28 @@ int main(int argc, char *argv[]) {
         return EXIT_FAILURE;
     }
 
+    session_store_t *sessions = NULL;
+    session_store_err_t sessErr = session_store_create(srvCfg.session.ttlSeconds, srvCfg.session.maxSessionsPerUser, &sessions);
+    if (sessErr != SESSION_STORE_OK) {
+        LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to create session store: %s", session_store_strerror(sessErr));
+        db_close(db);
+        logger_destroy(&appLogger);
+        return EXIT_FAILURE;
+    }
+
+    cmd_context_t cmdCtx = {
+        .db = db,
+        .sessions = sessions
+    };
+
     cmd_router_t router;
-    cmd_router_init_default(&router, NULL, db);
+    cmd_router_init_default(&router, cmd_router_auth_validate, &cmdCtx);
 
     server_t server;
     server_err_t srvErr = server_init(&server, &commonCfg.network, &srvCfg, cmd_router_handle_client, &router);
     if (srvErr != SERVER_OK) {
         LOG_FATAL_ASYNC(LOG_MOD_MAIN, "Failed to initialize server on %s:%u: %s", commonCfg.network.server_ip, commonCfg.network.server_port, server_strerror(srvErr));
+        session_store_destroy(sessions);
         db_close(db);
         logger_destroy(&appLogger);
         return EXIT_FAILURE;
@@ -101,6 +120,7 @@ int main(int argc, char *argv[]) {
     LOG_INFO_ASYNC(LOG_MOD_MAIN, "Shutting down Pi2iServ...");
     s_activeServer = NULL;
     server_destroy(&server);
+    session_store_destroy(sessions);
     db_close(db);
     logger_destroy(&appLogger);
 

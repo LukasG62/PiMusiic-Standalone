@@ -35,6 +35,76 @@ typedef struct {
 } cli_command_t;
 
 static bool s_useColor = false;
+static bool s_hasToken = false;
+static uint8_t s_token[MPP_TOKEN_SIZE] = {0};
+
+/**
+ * @brief Efface le token de session mémorisé localement
+ */
+static void clear_local_token(void) {
+    memset(s_token, 0, sizeof(s_token));
+    s_hasToken = false;
+}
+
+/**
+ * @brief Convertit un caractère hexadécimal en sa valeur [0..15]
+ * @param c Caractère ASCII
+ * @return Valeur [0..15] ou -1 si invalide
+ */
+static int hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/**
+ * @brief Parse une chaîne hexadécimale de 32 caractères en token de 16 octets
+ * @param hex Chaîne hexadécimale (préfixe 0x optionnel)
+ * @param outToken Buffer destination de 16 octets
+ * @return true si valide, false sinon
+ */
+static bool parse_token_hex(const char *hex, uint8_t outToken[MPP_TOKEN_SIZE]) {
+    if (!hex || !outToken) return false;
+    if (hex[0] == '0' && (hex[1] == 'x' || hex[1] == 'X')) hex += 2;
+    if (strlen(hex) != MPP_TOKEN_SIZE * 2U) return false;
+
+    uint8_t tmp[MPP_TOKEN_SIZE];
+    for (size_t i = 0; i < MPP_TOKEN_SIZE; i++) {
+        int hi = hex_nibble(hex[i * 2U]);
+        int lo = hex_nibble(hex[i * 2U + 1U]);
+        if (hi < 0 || lo < 0) return false;
+        tmp[i] = (uint8_t)((hi << 4) | lo);
+    }
+
+    memcpy(outToken, tmp, MPP_TOKEN_SIZE);
+    memset(tmp, 0, sizeof(tmp));
+    return true;
+}
+
+/**
+ * @brief Attache le token local courant à une requête MPP authentifiée
+ * @param req Requête cible
+ */
+static void apply_auth_token(mpp_request_t *req) {
+    if (!req) return;
+    req->hasToken = s_hasToken;
+    if (s_hasToken) memcpy(req->token, s_token, MPP_TOKEN_SIZE);
+}
+
+/**
+ * @brief Formate un token binaire en chaîne hexadécimale minuscule
+ * @param token Token source de 16 octets
+ * @param outHex Buffer destination de 33 octets
+ */
+static void format_token_hex(const uint8_t token[MPP_TOKEN_SIZE], char outHex[MPP_TOKEN_SIZE * 2U + 1U]) {
+    static const char hexDigits[] = "0123456789abcdef";
+    for (size_t i = 0; i < MPP_TOKEN_SIZE; i++) {
+        outHex[i * 2U] = hexDigits[(token[i] >> 4) & 0x0FU];
+        outHex[i * 2U + 1U] = hexDigits[token[i] & 0x0FU];
+    }
+    outHex[MPP_TOKEN_SIZE * 2U] = '\0';
+}
 
 static const char *color(const char *code) {
     return s_useColor ? code : "";
@@ -190,11 +260,199 @@ cleanup:
     memset(body, 0, sizeof(body));
 }
 
+/**
+ * @brief Envoie une requête MPP LOGIN, mémorise le token et affiche la réponse
+ * @param netCfg Configuration réseau du serveur
+ * @param args Chaîne d'arguments "username, password"
+ */
+static void cmd_login(const config_network_t *netCfg, const char *args) {
+    if (!netCfg) return;
+    if (!args || args[0] == '\0') {
+        print_error("Usage: LOGIN(username, password)");
+        return;
+    }
+
+    char argBuf[CLI_LINE_BUFFER_SIZE];
+    uint8_t body[512];
+    uint8_t token[MPP_TOKEN_SIZE];
+    memset(body, 0, sizeof(body));
+    memset(token, 0, sizeof(token));
+    strncpy(argBuf, args, sizeof(argBuf) - 1);
+    argBuf[sizeof(argBuf) - 1] = '\0';
+
+    char *comma = strchr(argBuf, ',');
+    if (!comma) {
+        print_error("Usage: LOGIN(username, password)");
+        goto cleanup;
+    }
+    *comma = '\0';
+
+    char *user = trim_whitespace(argBuf);
+    char *pass = trim_whitespace(comma + 1);
+    size_t userLen = strlen(user);
+    size_t passLen = strlen(pass);
+
+    if (userLen == 0 || userLen > UINT8_MAX || passLen == 0 || passLen > UINT8_MAX) {
+        print_error("Usage: LOGIN(username, password)");
+        goto cleanup;
+    }
+
+    mpp_writer_t writer;
+    mpp_writer_init(&writer, body, sizeof(body));
+    if (mpp_write_str8(&writer, user, userLen) != MPP_OK ||
+        mpp_write_str8(&writer, pass, passLen) != MPP_OK) {
+        print_error("Failed to encode LOGIN payload");
+        goto cleanup;
+    }
+
+    mpp_request_t req = {0};
+    req.opCode = MPP_OP_LOGIN;
+    req.body = body;
+    req.bodyLen = (uint32_t)writer.offset;
+
+    mpp_response_t resp = {0};
+    if (cli_exchange(netCfg, &req, &resp)) {
+        if (resp.status == MPP_STATUS_OK) {
+            mpp_reader_t reader;
+            mpp_reader_init(&reader, resp.body, resp.bodyLen);
+            uint32_t ttl = 0;
+            if (mpp_read_bytes(&reader, token, MPP_TOKEN_SIZE) != MPP_OK ||
+                mpp_read_u32(&reader, &ttl) != MPP_OK ||
+                mpp_reader_remaining(&reader) != 0) {
+                print_error("Invalid LOGIN response payload");
+            } else {
+                memcpy(s_token, token, MPP_TOKEN_SIZE);
+                s_hasToken = true;
+                char tokenHex[MPP_TOKEN_SIZE * 2U + 1U];
+                format_token_hex(token, tokenHex);
+                char msg[128];
+                int n = snprintf(msg, sizeof(msg), "%s (0x%02X) token=%s ttl=%us",
+                                 mpp_status_to_str(resp.status), (unsigned)resp.status, tokenHex, ttl);
+                if (n > 0) print_reply(msg, (size_t)n);
+            }
+        } else {
+            print_error("%s (0x%02X)", mpp_status_to_str(resp.status), (unsigned)resp.status);
+        }
+    }
+    mpp_response_destroy(&resp);
+
+cleanup:
+    memset(argBuf, 0, sizeof(argBuf));
+    memset(body, 0, sizeof(body));
+    memset(token, 0, sizeof(token));
+}
+
+/**
+ * @brief Envoie une requête MPP LOGOUT avec le token courant
+ * @param netCfg Configuration réseau du serveur
+ * @param args Arguments (doit être vide)
+ */
+static void cmd_logout(const config_network_t *netCfg, const char *args) {
+    if (!netCfg) return;
+    if (args && args[0] != '\0') {
+        print_error("Usage: LOGOUT");
+        return;
+    }
+
+    mpp_request_t req = {0};
+    req.opCode = MPP_OP_LOGOUT;
+    apply_auth_token(&req);
+
+    mpp_response_t resp = {0};
+    if (cli_exchange(netCfg, &req, &resp)) {
+        if (resp.status == MPP_STATUS_OK) {
+            clear_local_token();
+            char msg[64];
+            int n = snprintf(msg, sizeof(msg), "%s (0x%02X)", mpp_status_to_str(resp.status), (unsigned)resp.status);
+            if (n > 0) print_reply(msg, (size_t)n);
+        } else {
+            if (resp.status == MPP_STATUS_UNAUTHORIZED || resp.status == MPP_STATUS_TOKEN_EXPIRED) {
+                clear_local_token();
+            }
+            print_error("%s (0x%02X)", mpp_status_to_str(resp.status), (unsigned)resp.status);
+        }
+    }
+    mpp_response_destroy(&resp);
+    memset(req.token, 0, sizeof(req.token));
+}
+
+/**
+ * @brief Affiche, définit ou efface une variable locale de session (ex. SET TOKEN=<hex>)
+ * @param netCfg Configuration réseau (inutilisée)
+ * @param args Chaîne "KEY=VALUE" ou NULL pour afficher les variables
+ */
+static void cmd_set(const config_network_t *netCfg, const char *args) {
+    (void)netCfg;
+    if (!args || args[0] == '\0') {
+        char msg[128];
+        if (s_hasToken) {
+            char tokenHex[MPP_TOKEN_SIZE * 2U + 1U];
+            format_token_hex(s_token, tokenHex);
+            int n = snprintf(msg, sizeof(msg), "TOKEN=%s", tokenHex);
+            if (n > 0) print_reply(msg, (size_t)n);
+        } else {
+            const char *emptyMsg = "TOKEN=(none)";
+            print_reply(emptyMsg, strlen(emptyMsg));
+        }
+        return;
+    }
+
+    char argBuf[CLI_LINE_BUFFER_SIZE];
+    strncpy(argBuf, args, sizeof(argBuf) - 1);
+    argBuf[sizeof(argBuf) - 1] = '\0';
+
+    char *eq = strchr(argBuf, '=');
+    if (!eq) {
+        print_error("Usage: SET [TOKEN=<32-hex>]");
+        memset(argBuf, 0, sizeof(argBuf));
+        return;
+    }
+    *eq = '\0';
+
+    char *key = trim_whitespace(argBuf);
+    char *val = trim_whitespace(eq + 1);
+
+    if (strcasecmp(key, "TOKEN") != 0) {
+        print_error("Unknown variable '%s' (available: TOKEN)", key);
+        memset(argBuf, 0, sizeof(argBuf));
+        return;
+    }
+
+    if (val[0] == '\0') {
+        clear_local_token();
+        const char *clearedMsg = "TOKEN cleared";
+        print_reply(clearedMsg, strlen(clearedMsg));
+        memset(argBuf, 0, sizeof(argBuf));
+        return;
+    }
+
+    uint8_t parsed[MPP_TOKEN_SIZE];
+    if (!parse_token_hex(val, parsed)) {
+        print_error("Invalid TOKEN: expected 32 hex characters (16 bytes)");
+        memset(argBuf, 0, sizeof(argBuf));
+        return;
+    }
+
+    memcpy(s_token, parsed, MPP_TOKEN_SIZE);
+    s_hasToken = true;
+    memset(parsed, 0, sizeof(parsed));
+    memset(argBuf, 0, sizeof(argBuf));
+
+    char tokenHex[MPP_TOKEN_SIZE * 2U + 1U];
+    format_token_hex(s_token, tokenHex);
+    char msg[128];
+    int n = snprintf(msg, sizeof(msg), "TOKEN=%s", tokenHex);
+    if (n > 0) print_reply(msg, (size_t)n);
+}
+
 static void cmd_help(const config_network_t *netCfg, const char *args);
 
 static const cli_command_t s_commands[] = {
     {"PING", "PING", "Check server availability", true, cmd_ping},
     {"REGISTER", "REGISTER(user, pass)", "Create a new user account", true, cmd_register},
+    {"LOGIN", "LOGIN(user, pass)", "Authenticate and store session token", true, cmd_login},
+    {"LOGOUT", "LOGOUT", "Revoke the active session token", true, cmd_logout},
+    {"SET", "SET [TOKEN=<hex>]", "Show, set or clear local variables", false, cmd_set},
     {"HELP", "HELP", "Display available commands", false, cmd_help},
     {"QUIT", "QUIT", "Exit the CLI", false, NULL},
     {"EXIT", "EXIT", "Exit the CLI", false, NULL}
@@ -230,22 +488,37 @@ static bool parse_line(char *line, char **outName, char **outArgs) {
     *outArgs = NULL;
 
     char *openParen = strchr(line, '(');
-    if (!openParen) {
-        *outName = line;
+    char *firstSpace = NULL;
+    for (char *p = line; *p; p++) {
+        if (isspace((unsigned char)*p)) {
+            firstSpace = p;
+            break;
+        }
+    }
+
+    if (openParen && (!firstSpace || openParen < firstSpace)) {
+        size_t len = strlen(line);
+        if (len == 0 || line[len - 1] != ')') return false;
+
+        *openParen = '\0';
+        line[len - 1] = '\0';
+
+        char *name = trim_whitespace(line);
+        if (name[0] == '\0') return false;
+
+        *outName = name;
+        *outArgs = openParen + 1;
         return true;
     }
 
-    size_t len = strlen(line);
-    if (len == 0 || line[len - 1] != ')') return false;
+    if (firstSpace) {
+        *firstSpace = '\0';
+        *outName = line;
+        *outArgs = trim_whitespace(firstSpace + 1);
+        return true;
+    }
 
-    *openParen = '\0';
-    line[len - 1] = '\0';
-
-    char *name = trim_whitespace(line);
-    if (name[0] == '\0') return false;
-
-    *outName = name;
-    *outArgs = openParen + 1;
+    *outName = line;
     return true;
 }
 
@@ -308,5 +581,6 @@ int main(int argc, char *argv[]) {
         cmd->execute(&commonCfg.network, cmdArgs);
     }
 
+    clear_local_token();
     return EXIT_SUCCESS;
 }
