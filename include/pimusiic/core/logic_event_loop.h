@@ -5,7 +5,7 @@
 #ifndef LOGIC_EVENT_LOOP_H
 #define LOGIC_EVENT_LOOP_H
 
-#include "shared/core/core.h"
+#include "pimusiic/core/core.h"
 
 /**
  * @fn void *logic_event_loop_run(void *arg)

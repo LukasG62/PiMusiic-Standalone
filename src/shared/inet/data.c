@@ -1,151 +1,233 @@
 /**
  * @file data.c
- * @brief Fichier source pour la bibliothèque data.
- * @version 1.0
+ * @brief Implémentation du transport de données réseau
  * @author Lukas Grando
+ * @version 2.0
  */
-
 #include "shared/inet/data.h"
 
+#include <errno.h>
+#include <netinet/in.h>
+#include <string.h>
+#include <sys/socket.h>
+
 /**
- * @fn void send_data_DGRAM(socket_t *socket, generic_t data, serialize_t serializeFunc, char *ip, int port)
- * @brief Envoie des données sérialisées en datagramme. 
- * @param socket La socket sur lequel envoyer les données.
- * @param data Les données à envoyer.
- * @param serializeFunc La fonction de sérialisation à utiliser pour envoyer les données.
- * @param ip L'adresse IP de destination.
- * @param port Le port de destination.
- * @note A n'utiliser que pour les sockets UDP
- * @note Si serializeFunc est NULL, cela considére que data est un buffer_t
- * @see send_data
+ * @brief Envoie des octets bruts sur la session
+ * @param session Session active
+ * @param buffer Pointeur vers les octets à envoyer
+ * @param size Nombre d'octets à envoyer
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif
  */
-void send_data_DGRAM(socket_t *socket, generic_t data, serialize_t serializeFunc, char *ip, int port) {
-    char *buff = (char *) malloc(sizeof(buffer_t));
-    if(serializeFunc == NULL) {
-        DATA_DEBUG_PRINT("[SEND_DATA]\n[BEGIN]\n%s\n[END]\n", (char *)data);
-        sendToSocket(socket, (char *)data, ip, port);
-        return;
-    } 
-    serializeFunc(data, buff);
-    DATA_DEBUG_PRINT("[SEND_DATA]\n[BEGIN]\n%s\n[END]\n", buff);
-    sendToSocket(socket, buff, ip, port);
-    free(buff);
+inet_err_t data_send(session_t *session, const void *buffer, size_t size) {
+    if (!session || session->fd < 0 || (!buffer && size > 0)) {
+        return INET_ERR_INVALID_ARG;
+    }
+
+    if (session->mode == SESSION_MODE_TCP) {
+        if (size == 0) {
+            return INET_OK;
+        }
+
+        size_t totalSent = 0;
+        const uint8_t *ptr = (const uint8_t *)buffer;
+
+        while (totalSent < size) {
+            ssize_t bytesSent;
+            do {
+                bytesSent = send(session->fd, ptr + totalSent, size - totalSent, MSG_NOSIGNAL);
+            } while (bytesSent < 0 && errno == EINTR);
+
+            if (bytesSent < 0) {
+                return INET_ERR_IO;
+            }
+            totalSent += (size_t)bytesSent;
+        }
+
+        return INET_OK;
+    } else if (session->mode == SESSION_MODE_UDP) {
+        if (!session->hasPeer) {
+            return INET_ERR_INVALID_ARG;
+        }
+        if (size > DATA_UDP_MAX_PAYLOAD) {
+            return INET_ERR_TOO_LARGE;
+        }
+        return data_sendto(session, buffer, size, session->peerIp, session->peerPort);
+    }
+
+    return INET_ERR_MODE;
 }
 
 /**
- * @fn void send_data_stream(socket_t *socket, generic_t data, serialize_t serializeFunc)
- * @brief La fonction privé permettant d'envoyer des données sérialisées en mode stream.
- * @param socket La socket sur lequel envoyer les données.
- * @param data Les données à envoyer.
- * @param serializeFunc La fonction de sérialisation à utiliser pour envoyer les données.
- * @note A n'utiliser que pour les sockets TCP
- * @note Si serializeFunc est NULL, cela considére que data est un buffer_t
+ * @brief Reçoit des octets bruts depuis la session (polymorphe TCP / UDP)
+ * @param session Session active
+ * @param buffer Tampon de destination pour les octets reçus (peut être NULL si size == 0)
+ * @param size Nombre exact d'octets à lire en TCP, ou taille maximale du tampon en UDP
+ * @param outReceived Pointeur optionnel recevant le nombre d'octets effectivement lus (peut être NULL)
+ * @return INET_OK en cas de succès, INET_ERR_CLOSED sur EOF TCP, ou un code d'erreur négatif
  */
-void send_data_stream(socket_t *socket , generic_t data, serialize_t serializeFunc) {
-    // On evite d'allouer de la mémoire sur la stack car buffer_t est assez grand (262144)
-    char *buff = (char *) malloc(sizeof(buffer_t));
-    if(serializeFunc == NULL) {
-        writeToSocket(socket, (char *)data);
-        DATA_DEBUG_PRINT("[SEND_DATA]\n[BEGIN]\n%s\n[END]\n", (char *)data);
-        return;
+inet_err_t data_recv(session_t *session, void *buffer, size_t size, size_t *outReceived) {
+    if (outReceived) {
+        *outReceived = 0;
+    }
+    if (!session || session->fd < 0 || (!buffer && size > 0)) {
+        return INET_ERR_INVALID_ARG;
     }
 
-    serializeFunc(data, buff);
-    DATA_DEBUG_PRINT("[SEND_DATA]\n[BEGIN]\n%s\n[END]\n", buff);
-    writeToSocket(socket, buff);
-    free(buff);
+    if (session->mode == SESSION_MODE_TCP) {
+        if (size == 0) {
+            return INET_OK;
+        }
+
+        size_t totalReceived = 0;
+        uint8_t *ptr = (uint8_t *)buffer;
+
+        while (totalReceived < size) {
+            ssize_t bytesRead;
+            do {
+                bytesRead = recv(session->fd, ptr + totalReceived, size - totalReceived, 0);
+            } while (bytesRead < 0 && errno == EINTR);
+
+            if (bytesRead == 0) {
+                if (outReceived) {
+                    *outReceived = totalReceived;
+                }
+                return INET_ERR_CLOSED;
+            }
+            if (bytesRead < 0) {
+                if (outReceived) {
+                    *outReceived = totalReceived;
+                }
+                return INET_ERR_IO;
+            }
+
+            totalReceived += (size_t)bytesRead;
+        }
+
+        if (outReceived) {
+            *outReceived = totalReceived;
+        }
+        return INET_OK;
+    } else if (session->mode == SESSION_MODE_UDP) {
+        return data_recvfrom(session, buffer, size, outReceived, NULL, 0, NULL);
+    }
+
+    return INET_ERR_MODE;
 }
 
 /**
- * @fn void send_data(socket_t *socket, generic_t data, serialize_t serializeFunc, ...)
- * @brief Fonction permettant d'envoyer des données sérialisées.
- * @param socket La socket sur lequel envoyer les données.
- * @param data Les données à envoyer.
- * @param serializeFunc La fonction de sérialisation à utiliser pour envoyer les données.
- * @param ... Les arguments supplémentaires
- * @note Si serializeFunc est NULL, cela considére que data est un buffer_t
- * @note Si serializeFunc est NULL, cela considére que data est un buffer_t
- * @see send_data_DGRAM
- * @see send_data_stream
+ * @brief Envoie un datagramme UDP vers une adresse IP et un port spécifiques
+ * @param session Session en mode SESSION_MODE_UDP
+ * @param buffer Pointeur vers le payload binaire à envoyer
+ * @param size Taille du datagramme en octets (<= DATA_UDP_MAX_PAYLOAD)
+ * @param destIp Adresse IPv4 du destinataire
+ * @param destPort Port du destinataire
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif (inet_err_t)
  */
-void send_data(socket_t *socket, generic_t data, serialize_t serializeFunc, ...) {
-    if(socket->mode == SOCK_STREAM) {
-        send_data_stream(socket, data, serializeFunc);
-
-    } else if(socket->mode == SOCK_DGRAM) {
-        // TODO : Envoyer des données sérialisées en datagramme
-        // Récupération des arguments
-        va_list args;
-        va_start(args, serializeFunc);
-        char *ip = va_arg(args, char*);
-        int port = va_arg(args, int);
-        va_end(args);
-        send_data_DGRAM(socket, data, serializeFunc, ip, port);
+inet_err_t data_sendto(session_t *session, const void *buffer, size_t size, const char *destIp, uint16_t destPort) {
+    if (!session || session->fd < 0 || !destIp || (!buffer && size > 0)) {
+        return INET_ERR_INVALID_ARG;
+    }
+    if (session->mode != SESSION_MODE_UDP) {
+        return INET_ERR_MODE;
+    }
+    if (size > DATA_UDP_MAX_PAYLOAD) {
+        return INET_ERR_TOO_LARGE;
     }
 
+    struct sockaddr_in destAddr;
+    memset(&destAddr, 0, sizeof(destAddr));
+    destAddr.sin_family = AF_INET;
+    destAddr.sin_port = htons(destPort);
+
+    if (inet_pton(AF_INET, destIp, &destAddr.sin_addr) <= 0) {
+        return INET_ERR_INVALID_ARG;
+    }
+
+    uint8_t dummy = 0;
+    const void *sendBuf = buffer ? buffer : (const void *)&dummy;
+    ssize_t bytesSent;
+
+    do {
+        bytesSent = sendto(session->fd, sendBuf, size, 0,
+                           (const struct sockaddr *)&destAddr, sizeof(destAddr));
+    } while (bytesSent < 0 && errno == EINTR);
+
+    if (bytesSent < 0 || (size_t)bytesSent != size) {
+        return INET_ERR_IO;
+    }
+
+    if (session->peerIp != destIp) {
+        strncpy(session->peerIp, destIp, sizeof(session->peerIp) - 1);
+        session->peerIp[sizeof(session->peerIp) - 1] = '\0';
+    }
+    session->peerPort = destPort;
+    session->hasPeer = true;
+
+    return INET_OK;
 }
 
 /**
- * @fn void recv_data_stream(socket_t *socket, generic_t data, serialize_t dserializeFunc)
- * @brief Fonction privé permettant de recevoir des données sérialisées en mode stream.
- * @param socket Socket sur lequel recevoir les données.
- * @param data pointeur vers la donnée générique à remplir
- * @param dserializeFunc Fonction de désérialisation à utiliser pour remplir la donnée générique.
- * @see recv_data
-*/
-void recv_data_stream(socket_t *socket, generic_t data, serialize_t dserializeFunc) {
-    char *buff = (char *) malloc(sizeof(buffer_t));
-    readFromSocket(socket, MAX_BUFF, buff);
-    DATA_DEBUG_PRINT("[RECV_DATA]\n[BEGIN]\n%s\n[END]\n", buff);
-    if(dserializeFunc == NULL) {
-        strcpy((char *)data, buff);
-    } else {
-        dserializeFunc(buff, data);
-    }
-    free(buff);
-}
-
-/**
- * @fn void recv_data_DGRAM(socket_t *socket, generic_t data, serialize_t dserializeFunc)
- * @brief Recevoir des données sérialisées en datagramme.
- * @param socket La socket sur lequel recevoir les données.
- * @param data Les données à recevoir.
- * @param dserializeFunc La fonction de désérialisation à utiliser pour recevoir les données.
- * @note A n'utiliser que pour les sockets UDP
+ * @brief Reçoit un datagramme UDP et récupère l'adresse et le port de l'émetteur
+ * @param session Session en mode SESSION_MODE_UDP
+ * @param buffer Tampon de réception du datagramme
+ * @param maxSize Capacité maximale du tampon en octets
+ * @param outReceived Pointeur optionnel recevant le nombre d'octets copiés (peut être NULL)
+ * @param srcIpOut Tampon optionnel pour recevoir l'adresse IPv4 de l'émetteur (peut être NULL)
+ * @param srcIpLen Taille du tampon srcIpOut
+ * @param srcPortOut Pointeur optionnel recevant le port de l'émetteur (peut être NULL)
+ * @return INET_OK en cas de succès, INET_ERR_TOO_LARGE si le datagramme a été tronqué, ou un code d'erreur
  */
-void recv_data_DGRAM(socket_t *socket, generic_t data, serialize_t dserializeFunc) {
-    char *buff = (char *) malloc(sizeof(buffer_t));
-    recvFromSocket(socket, MAX_BUFF, buff);
-    DATA_DEBUG_PRINT("[RECV_DATA]\n[BEGIN]\n%s\n[END]\n", buff);
-    if(dserializeFunc == NULL) {
-        strcpy((char *)data, buff);
-    } else {
-        dserializeFunc(buff, data);
+inet_err_t data_recvfrom(session_t *session, void *buffer, size_t maxSize, size_t *outReceived,
+                         char *srcIpOut, size_t srcIpLen, uint16_t *srcPortOut) {
+    if (outReceived) {
+        *outReceived = 0;
     }
-    free(buff);
-}
+    if (!session || session->fd < 0 || (!buffer && maxSize > 0)) {
+        return INET_ERR_INVALID_ARG;
+    }
+    if (session->mode != SESSION_MODE_UDP) {
+        return INET_ERR_MODE;
+    }
 
-/**
- * @fn void recv_data(socket_t *socket, generic_t data, serialize_t dserializeFunc, ...)
- * @brief La fonction permettant de recevoir des données sérialisées.
- * @param socket La socket sur lequel recevoir les données.
- * @param data Les données à recevoir.
- * @param dserializeFunc La fonction de désérialisation à utiliser pour recevoir les données.
- * @param ... Les arguments supplémentaires
- * @note Si dserializeFunc est NULL, cela considére que data est un buffer_t
- * @see recv_data_DGRAM
- * @see recv_data_stream
- */
-void recv_data(socket_t *socket, generic_t data, serialize_t dserializeFunc, ...) {
-    if(socket->mode == SOCK_STREAM) {
-        recv_data_stream(socket, data, dserializeFunc);
-    } else if(socket->mode == SOCK_DGRAM) {
-        // TODO : Recevoir des données sérialisées en datagramme
-        // Récupération des arguments
-        va_list args;
-        va_start(args, dserializeFunc);
-        va_end(args);
-        recv_data_DGRAM(socket, data, dserializeFunc);
+    uint8_t dummy = 0;
+    void *recvBuf = buffer ? buffer : (void *)&dummy;
+    struct sockaddr_in srcAddr;
+    socklen_t addrLen = sizeof(srcAddr);
+    ssize_t bytesRead;
+
+    do {
+        memset(&srcAddr, 0, sizeof(srcAddr));
+        addrLen = sizeof(srcAddr);
+        bytesRead = recvfrom(session->fd, recvBuf, maxSize, MSG_TRUNC,
+                             (struct sockaddr *)&srcAddr, &addrLen);
+    } while (bytesRead < 0 && errno == EINTR);
+
+    if (bytesRead < 0) {
+        return INET_ERR_IO;
     }
-    
+
+    if (inet_ntop(AF_INET, &srcAddr.sin_addr, session->peerIp, sizeof(session->peerIp))) {
+        session->peerPort = ntohs(srcAddr.sin_port);
+        session->hasPeer = true;
+
+        if (srcIpOut && srcIpLen > 0) {
+            strncpy(srcIpOut, session->peerIp, srcIpLen - 1);
+            srcIpOut[srcIpLen - 1] = '\0';
+        }
+        if (srcPortOut) {
+            *srcPortOut = session->peerPort;
+        }
+    }
+
+    if ((size_t)bytesRead > maxSize) {
+        if (outReceived) {
+            *outReceived = maxSize;
+        }
+        return INET_ERR_TOO_LARGE;
+    }
+
+    if (outReceived) {
+        *outReceived = (size_t)bytesRead;
+    }
+    return INET_OK;
 }

@@ -1,735 +1,450 @@
-/**
- * @file mpp.c
- * @brief Definition des fonctions pour le serveur MPP
- * @version 1.0
- * @author Lukas Grando
- */
 #include "shared/inet/mpp.h"
 
+#include <stdlib.h>
+#include <string.h>
 
-/**********************************************************************************************************************/
-/*                                           Private functions                                                        */
-/**********************************************************************************************************************/
+#define MPP_STACK_FRAME_SIZE 512U
 
-/**
- * @fn void write_music(music_t *music, FILE *file);
- * @param music  La musique à écrire
- * @param file   Le fichier dans lequel écrire la musique
- */
-void write_music(music_t *music, FILE *file);
+#define MPP_BE_BYTE(val, shift) ((uint8_t)(((uint32_t)(val) >> (unsigned)(shift)) & 0xFFU))
+#define MPP_BE_PART(src, idx, shift) ((uint32_t)(src)[(idx)] << (unsigned)(shift))
 
 /**
- * @fn void read_music(music_t *music, FILE *file);
- * @brief Lit une musique depuis un fichier 
- * @param music La musique à remplir
- * @param file Le fichier depuis lequou peuvenel lire la musique
+ * @brief Écrit un entier non signé 16 bits en Big Endian
+ * @param dst Buffer destination
+ * @param val Valeur à écrire
+ * @return void
  */
-void read_music(music_t *music, FILE *file);
-
-/**
- * @fn void write_list_music(musicId_list_t *list, FILE *file);
- * @brief Ecrit une liste d'identifiants de musiques dans un fichier
- * @param list Liste d'identifiants de musiques
- * @param file Le fichier dans lequel écrire la liste
- */
-void write_list_music(musicId_list_t *list, FILE *file);
-/**
- * @fn void read_list_music(musicId_list_t *list, FILE *file);
- * @brief Lit une liste d'identifiants de musiques depuis un fichier
- * @param list La liste d'identifiants de musiques
- * @param file Le fichier depuis lequel lire la liste
- */
-void read_list_music(musicId_list_t *list, FILE *file);
-
-/**
- * @fn serialize_music(music_t *music, buffer_t buffer);
- * @brief Sérialise une musique
- * @param music La musique à sérialiser
- * @param buffer Le buffer dans lequel sérialiser la musique
- * @note La musique est sérialisée de la manière suivante :
- * <date> <bpm>
- * <line> <noteid> <octave> <instrument> <time>
- * ...
- * P
- * <line> <noteid> <octave> <instrument> <time>
- * ...
- * P
- * <line> <noteid> <octave> <instrument> <time>
- * P
- * @warning La musique doit être initialisée avant d'appeler cette fonction
- */
-void serialize_music(music_t *music, buffer_t buffer);
-
-/**
- * @fn deserialize_music(char *token, music_t *music, char *saveptr);
- * @brief Désérialise une musique contenue dans un buffer
- * @param token La position dans le buffer ou se trouve la musique sérialisée
- * @param music La musique désérialisée
- * @warning La musique doit être initialisée avant d'appeler cette fonction
- */
-void deserialize_music(char *token, music_t *music);
-
-
-/**********************************************************************************************************************/
-/*                                           Public  functions                                                        */
-/**********************************************************************************************************************/
-
-
-/**
- * \fn mpp_request_t create_mpp_request(mpp_request_code_t code, char *rfidId, music_t *music, time_t musicId);
- * \brief Créer une requête MPP
- * \param code Le code de la requête
- * \param rfidId L'identifiant RFID
- * \param music La musique
- * \param musicId L'identifiant de la musique
- * \return mpp_request_t 
- */
-mpp_request_t create_mpp_request(mpp_request_code_t code, char *rfidId, music_t *music, time_t musicId) {
-    mpp_request_t request;
-    request.code = code;
-    strcpy(request.rfidId, rfidId);
-    request.music = music;
-    request.musicId = musicId;
-    return request;
+static void write_u16_be(uint8_t *dst, uint16_t val) {
+    dst[0] = MPP_BE_BYTE(val, 8);
+    dst[1] = MPP_BE_BYTE(val, 0);
 }
 
 /**
- * @fn mpp_response_t create_mpp_response(mpp_response_code_t code, char *username, music_t *music, musicId_list_t *musicIds);
- * @brief Créer une réponse MPP
- * @param code Le code de la réponse
- * @param username Le nom d'utilisateur
- * @param music Le pointeur vers la musique
- * @param musicIds La liste des identifiants de musiques
- * @return mpp_response_t 
+ * @brief Écrit un entier non signé 32 bits en Big Endian
+ * @param dst Buffer destination
+ * @param val Valeur à écrire
+ * @return void
  */
-mpp_response_t create_mpp_response(mpp_response_code_t code, char *username, music_t *music, musicId_list_t *musicIds) {
-    mpp_response_t response;
-    response.code = code;
-    strcpy(response.username, username);
-    response.music = music;
-    response.musicIds = musicIds;
-    return response;
-}
-
-
-/**
- * @fn print_mpp_request(mpp_request_t *request);
- * @brief Affiche une requête MPP
- * @param request La requête MPP
- */
-void print_mpp_request(mpp_request_t *request) {
-    char *code = code2str_request(request->code);
-    printf("Request code: %s\n", code);
-    printf("RFID: %s\n", request->rfidId);
-    printf("Music ID: %ld\n", request->musicId);
-    free(code);
+static void write_u32_be(uint8_t *dst, uint32_t val) {
+    dst[0] = MPP_BE_BYTE(val, 24);
+    dst[1] = MPP_BE_BYTE(val, 16);
+    dst[2] = MPP_BE_BYTE(val, 8);
+    dst[3] = MPP_BE_BYTE(val, 0);
 }
 
 /**
- * @fn print_mpp_response(mpp_response_t *response);
- * @brief Affiche une réponse MPP
- * @param response 
- * @see mpp_response_t
+ * @brief Lit un entier non signé 16 bits en Big Endian
+ * @param src Buffer source
+ * @return Valeur lue
  */
-void print_mpp_response(mpp_response_t *response) {
-    int i; 
-    char *code = code2str_response(response->code);
-    printf("Response code: %s\n", code);
-    printf("Username: %s\n", response->username);
-    if(response->musicIds != NULL) {
-        printf("Music IDs: ");
-        for(i = 0; i < response->musicIds->size; i++) {
-            printf("%ld ", response->musicIds->musicIds[i]);
-        }
-        printf("\n");
-    }
-    free(code);
+static uint16_t read_u16_be(const uint8_t *src) {
+    return (uint16_t)(MPP_BE_PART(src, 0, 8) | MPP_BE_PART(src, 1, 0));
 }
 
 /**
- * @fn serialize_music(music_t *music, buffer_t buffer);
- * @brief Sérialise une requête MPP
- * La requête est sérialisée de la manière suivante :
- * <code> <rfidId>
- * <music>
- * @param request 
- * @param buffer 
+ * @brief Lit un entier non signé 32 bits en Big Endian
+ * @param src Buffer source
+ * @return Valeur lue
  */
-void serialize_mpp_request(mpp_request_t *request, buffer_t buffer) {
-    sprintf(buffer, "%d %s %ld\n", request->code, request->rfidId, request->musicId);
-    if(request->music != NULL) serialize_music(request->music, buffer);  
+static uint32_t read_u32_be(const uint8_t *src) {
+    return MPP_BE_PART(src, 0, 24) |
+           MPP_BE_PART(src, 1, 16) |
+           MPP_BE_PART(src, 2, 8) |
+           MPP_BE_PART(src, 3, 0);
 }
 
 /**
- * @fn deserialize_mpp_request(buffer_t buffer, mpp_request_t *request);
- * @brief Désérialise une requête MPP
- * @param buffer Le buffer ou se trouve la requête sérialisée
- * @param request La requête MPP à remplir
- * @see serialize_mpp_request
+ * @brief Encode l'en-tête MPP un buffer
+ * @param out Buffer destination (doit avoir au moins MPP_HEADER_SIZE octets)
+ * @param flags Drapeaux MPP (MPP_FLAG_*)
+ * @param code Code d'opération MPP
+ * @param bodyLen Taille du corps de la requête/réponse en octets
+ * @return void
  */
-void deserialize_mpp_request(buffer_t buffer, mpp_request_t *request) {
-    UNUSED(buffer);
-    UNUSED(request);
-    UNIMPLEMENTED("deserialize_mpp_request");
+static void encode_header(uint8_t out[MPP_HEADER_SIZE], uint8_t flags, uint8_t code, uint32_t bodyLen) {
+    write_u16_be(out, MPP_MAGIC);
+    out[2] = (uint8_t)(((MPP_VERSION & 0x0FU) << 4) | (flags & 0x0FU));
+    out[3] = code;
+    write_u32_be(out + 4, bodyLen);
 }
 
 /**
- * @brief Sérialise une reponse MPP
- * La réponse est sérialisée de la manière suivante :
- * <code> <username>
- * <list_size> <musicId> <musicId> <musicId> ...
- * <music> (même format que pour la requête)
- * @param response La réponse MPP
- * @param buffer Le buffer dans lequel sérialiser la réponse
+ * @brief lit un en-tête MPP depuis un buffer et valide sa structure
+ * @param in Buffer source (doit avoir au moins MPP_HEADER_SIZE octets)
+ * @param expectResponse Vrai si on attend un en-tête de réponse, faux pour une requête
+ * @param outHasToken Vrai si le drapeau MPP_FLAG_HAS_TOKEN est présent
+ * @return Code d'erreur MPP
  */
-void serialize_mpp_response(mpp_response_t *response, buffer_t buffer) {
-    int i;
-    sprintf(buffer, "%d %s\n", response->code, response->username);
-    if(response->musicIds != NULL) {
-        sprintf(buffer, "%s%d\n", buffer, response->musicIds->size);
-        for(i = 0; i < response->musicIds->size; i++) {
-            sprintf(buffer, "%s%ld\n", buffer, response->musicIds->musicIds[i]);
-        }
-        sprintf(buffer, "%s", buffer);
-    } else {
-        // permet de discriminer les cas ou la liste est vide 
-        sprintf(buffer, "%s0\n", buffer);
+static mpp_err_t decode_header(const uint8_t in[MPP_HEADER_SIZE], bool expectResponse, bool *outHasToken, uint8_t *outCode, uint32_t *outBodyLen) {
+    uint16_t magic = read_u16_be(in);
+    uint8_t version = (uint8_t)((in[2] >> 4) & 0x0FU);
+    uint8_t flags = (uint8_t)(in[2] & 0x0FU);
+    uint8_t code = in[3];
+    uint32_t bodyLen = read_u32_be(in + 4);
+
+    if (magic != MPP_MAGIC) return MPP_ERR_BAD_FRAME;
+    if (version != MPP_VERSION) return MPP_ERR_BAD_VERSION;
+    if ((flags & MPP_FLAG_RESERVED_MASK) != 0U) return MPP_ERR_BAD_FRAME;
+    if ((flags & MPP_FLAG_IS_RESPONSE) && (flags & MPP_FLAG_HAS_TOKEN)) return MPP_ERR_BAD_FRAME;
+    if (((flags & MPP_FLAG_IS_RESPONSE) != 0U) != expectResponse) return MPP_ERR_BAD_FRAME;
+    if (bodyLen > MPP_MAX_BODY_SIZE) return MPP_ERR_PAYLOAD_TOO_LARGE;
+
+    *outHasToken = (flags & MPP_FLAG_HAS_TOKEN) != 0U;
+    *outCode = code;
+    *outBodyLen = bodyLen;
+    return MPP_OK;
+}
+
+/**
+ * @brief Sérialise et envoie un frame MPP sur une session TCP
+ * @param session la session active
+ * @param flags Drapeaux MPP (MPP_FLAG_*)
+ * @param code Code d'opération MPP
+ * @param token Token d'authentification (16 octets) ou NULL si non
+ * @param body Corps de la requête/réponse (peut être NULL si bodyLen == 0)
+ * @param bodyLen Taille du corps en octets
+ * @return MPP_OK en cas de succès, ou un code d'erreur négatif
+ */
+static mpp_err_t send_frame(session_t *session, uint8_t flags, uint8_t code, const uint8_t *token, const uint8_t *body, uint32_t bodyLen) {
+    if (bodyLen > MPP_MAX_BODY_SIZE) return MPP_ERR_PAYLOAD_TOO_LARGE;
+    if (bodyLen > 0 && !body) return MPP_ERR_INVALID_ARG;
+
+    size_t prefixLen = MPP_HEADER_SIZE + (token ? MPP_TOKEN_SIZE : 0U);
+    size_t totalLen = prefixLen + (size_t)bodyLen;
+
+    uint8_t stackBuf[MPP_STACK_FRAME_SIZE];
+    uint8_t *heapBuf = NULL;
+    uint8_t *frameBuf = stackBuf;
+
+    if (totalLen > sizeof(stackBuf)) {
+        heapBuf = malloc(totalLen);
+        if (!heapBuf) return MPP_ERR_ALLOC;
+        frameBuf = heapBuf;
     }
 
-    if(response->music != NULL) serialize_music(response->music, buffer);
+    encode_header(frameBuf, flags, code, bodyLen);
+    if (token) memcpy(frameBuf + MPP_HEADER_SIZE, token, MPP_TOKEN_SIZE);
+    if (bodyLen > 0) memcpy(frameBuf + prefixLen, body, bodyLen);
+
+    inet_err_t ioErr = data_send(session, frameBuf, totalLen);
+    free(heapBuf);
+
+    if (ioErr == INET_OK) return MPP_OK;
+    if (ioErr == INET_ERR_INVALID_ARG) return MPP_ERR_INVALID_ARG;
+    return MPP_ERR_IO;
 }
 
 /**
- * @fn deserialize_mpp_response(buffer_t buffer, mpp_response_t *response);
- * @brief Désérialise une réponse MPP
- * @param buffer Le buffer ou se trouve la réponse sérialisée
- * @param response La réponse MPP à remplir
+ * @brief Vérifie si un curseur de lecture est valide
+ * @return true si le curseur est valide, false sinon
  */
-void deserialize_mpp_response(buffer_t buffer, mpp_response_t *response) {
-    UNUSED(buffer);
-    UNUSED(response);
-    UNIMPLEMENTED("deserialize_mpp_response");
+static bool reader_is_valid(const mpp_reader_t *reader) {
+    return reader && (reader->data || reader->size == 0);
 }
 
 /**
- * @fn serialize_music(music_t *music, buffer_t buffer);
- * @brief Convertit un code de requête MPP en chaîne de caractères
- * @param code 
- * @return char* 
+ * @brief Vérifie si un curseur d'écriture est valide
+ * @return true si le curseur est valide, false sinon
  */
-char *code2str_request(mpp_request_code_t code) {
-    char *str = (char *)malloc(50);
-    switch (code) {
-        case MPP_ADD_MUSIC:
-            strcpy(str, "Ajouter une musique");
-            break;
-        case MPP_GET_MUSIC:
-            strcpy(str, "Récupérer une musique");
-            break;
-        case MPP_LIST_MUSIC:
-            strcpy(str, "Lister les musiques");
-            break;
+static bool writer_is_valid(const mpp_writer_t *writer) {
+    return writer && (writer->data || writer->capacity == 0);
+}
 
-        case MPP_CONNECT:
-            strcpy(str, "Connexion");
-            break;
+/**
+ * @brief Retourne le nombre d'octets restants à écrire
+ * @param writer Curseur d'écriture
+ * @return Octets restants
+ */
+static size_t writer_remaining(const mpp_writer_t *writer) {
+    if (!writer || writer->offset >= writer->capacity) return 0;
+    return writer->capacity - writer->offset;
+}
+
+const char *mpp_strerror(mpp_err_t err) {
+    switch (err) {
+        case MPP_OK: return "Success";
+        case MPP_ERR_INVALID_ARG: return "Invalid argument";
+        case MPP_ERR_ALLOC: return "Out of memory";
+        case MPP_ERR_IO: return "Network I/O error";
+        case MPP_ERR_CLOSED: return "Connection closed";
+        case MPP_ERR_BAD_VERSION: return "Unsupported protocol version";
+        case MPP_ERR_BAD_FRAME: return "Malformed MPP frame";
+        case MPP_ERR_PAYLOAD_TOO_LARGE: return "Payload too large";
+        case MPP_ERR_BUFFER_TOO_SMALL: return "Buffer too small";
+        default: return "Unknown MPP error";
+    }
+}
+
+const char *mpp_opcode_to_str(mpp_opcode_t opCode) {
+    switch (opCode) {
+        case MPP_OP_INVALID: return "INVALID";
+        case MPP_OP_PING: return "PING";
         
-        default:
-            strcpy(str, "Code inconnu");
-            break;
-
-    }
-    return str;
-
-}
-
-/**
- * @fn code2str_response(mpp_response_code_t code);
- * @brief Convertit un code de réponse MPP en chaîne de caractères
- * @param code Le code de réponse MPP
- * @return char* La chaîne de caractères
- * @warning La chaine de caractères doit être libérée après utilisation
- * @see mpp_response_code_t
- */
-char *code2str_response(mpp_response_code_t code) {
-    char *str = (char *)malloc(50);
-    switch (code) {
-        case MPP_RESPONSE_OK:
-            strcpy(str, "L'opération a réussi");
-            break;
-        case MPP_RESPONSE_NOK:
-            strcpy(str, "L'opération a échoué");
-            break;
-
-        case MPP_RESPONSE_MUSIC_CREATED:
-            strcpy(str, "La musique a été créée");
-            break;
-
-        case MPP_RESPONSE_BAD_REQUEST:
-            strcpy(str, "La requête est mal formée");
-            break;
-
-        case MPP_RESPONSE_MUSIC_UPDATED:
-            strcpy(str, "La musique a été mise à jour");
-            break;
+        case MPP_OP_REGISTER: return "REGISTER";
+        case MPP_OP_LOGIN: return "LOGIN";
+        case MPP_OP_LOGOUT: return "LOGOUT";
         
-        case MPP_RESPONSE_NOT_FOUND:
-            strcpy(str, "La musique n'a pas été trouvée");
-            break;
-
-        default:
-            strcpy(str, "Code inconnu");
-            break;
+        case MPP_OP_LIST_MUSIC: return "LIST_MUSIC";
+        case MPP_OP_GET_MUSIC: return "GET_MUSIC";
+        case MPP_OP_CREATE_MUSIC: return "CREATE_MUSIC";
+        case MPP_OP_UPDATE_MUSIC: return "UPDATE_MUSIC";
+        case MPP_OP_DELETE_MUSIC: return "DELETE_MUSIC";
+        
+        case MPP_OP_LIST_INSTRUMENT: return "LIST_INSTRUMENT";
+        case MPP_OP_GET_INSTRUMENT: return "GET_INSTRUMENT";
+        case MPP_OP_CREATE_INSTRUMENT: return "CREATE_INSTRUMENT";
+        case MPP_OP_UPDATE_INSTRUMENT: return "UPDATE_INSTRUMENT";
+        case MPP_OP_DELETE_INSTRUMENT: return "DELETE_INSTRUMENT";
+        
+        case MPP_OP_LIST_SAMPLE: return "LIST_SAMPLE";
+        case MPP_OP_GET_SAMPLE: return "GET_SAMPLE";
+        case MPP_OP_UPLOAD_SAMPLE: return "UPLOAD_SAMPLE";
+        case MPP_OP_DELETE_SAMPLE: return "DELETE_SAMPLE";
+        
+        default: return "UNKNOWN_OPCODE";
     }
-    return str;
-
 }
 
-/**
- * @fn init_music(music_t *music, time_t date);
- * @brief initialise une liste d'identifiants de musiques
- * @param list Liste de musiques
- * @note la liste est dynamiquement allouée en utilisant add_music_id
- * @see add_music_id
- */
-void init_music_list(musicId_list_t *list) {
-    list->size = 0;
-    list->musicIds = NULL;
-}
-
-/**
- * @fn add_music_id(musicId_list_t *list, int musicId);
- * @brief Ajoute un identifiant de musique à une liste de musiques
- * @param list Liste de musiques
- * @param musicId L'identifiant de la musique à ajouter
- * @note La liste doit être initialisée avant d'appeler cette fonction
- * @warning La liste est réallouée si nécessaire
- * @see REALLLOC_SIZE
- */
-void add_music_id(musicId_list_t *list, int musicId) {
-    if(list->size % REALLLOC_SIZE == 0) {
-        list->musicIds = (time_t *)realloc(list->musicIds, (list->size + REALLLOC_SIZE) * sizeof(time_t));
+const char *mpp_status_to_str(mpp_status_t status) {
+    switch (status) {
+        case MPP_STATUS_OK: return "OK";
+        case MPP_STATUS_CREATED: return "CREATED";
+        
+        case MPP_STATUS_BAD_VERSION: return "BAD_VERSION";
+        case MPP_STATUS_BAD_FRAME: return "BAD_FRAME";
+        case MPP_STATUS_UNKNOWN_OPCODE: return "UNKNOWN_OPCODE";
+        case MPP_STATUS_PAYLOAD_TOO_LARGE: return "PAYLOAD_TOO_LARGE";
+        
+        case MPP_STATUS_UNAUTHORIZED: return "UNAUTHORIZED";
+        case MPP_STATUS_TOKEN_EXPIRED: return "TOKEN_EXPIRED";
+        case MPP_STATUS_INVALID_CREDENTIALS: return "INVALID_CREDENTIALS";
+        case MPP_STATUS_CONFLICT_USER: return "CONFLICT_USER";
+        
+        case MPP_STATUS_NOT_FOUND: return "NOT_FOUND";
+        case MPP_STATUS_CONFLICT: return "CONFLICT";
+        case MPP_STATUS_INTERNAL_ERROR: return "INTERNAL_ERROR";
+        
+        default: return "UNKNOWN_STATUS";
     }
-    list->musicIds[list->size] = musicId;
-    list->size++;
 }
-/**
- * @fn remove_music_id(musicId_list_t *list, int index);
- * @brief Supprime un identifiant de musique d'une liste de musiques
- * @param list Liste de musiques
- * @param index L'indice de la musique à supprimer
- */
-void remove_music_id(musicId_list_t *list, int index) {
-    int i;
-    for(i = index; i < list->size - 1; i++) {
-        list->musicIds[i] = list->musicIds[i + 1];
+
+void mpp_request_destroy(mpp_request_t *req) {
+    if (!req) return;
+    free(req->body);
+    req->body = NULL;
+    req->bodyLen = 0;
+    req->hasToken = false;
+    memset(req->token, 0, sizeof(req->token));
+}
+
+void mpp_response_destroy(mpp_response_t *resp) {
+    if (!resp) return;
+    free(resp->body);
+    resp->body = NULL;
+    resp->bodyLen = 0;
+}
+
+mpp_err_t mpp_send_request(session_t *session, const mpp_request_t *req) {
+    if (!session || session->fd < 0 || session->mode != SESSION_MODE_TCP || !req) return MPP_ERR_INVALID_ARG;
+    uint8_t flags = req->hasToken ? MPP_FLAG_HAS_TOKEN : 0U;
+    return send_frame(session, flags, (uint8_t)req->opCode, req->hasToken ? req->token : NULL, req->body, req->bodyLen);
+}
+
+mpp_err_t mpp_recv_request(session_t *session, mpp_request_t *outReq) {
+    if (outReq) memset(outReq, 0, sizeof(*outReq));
+    if (!session || session->fd < 0 || session->mode != SESSION_MODE_TCP || !outReq) return MPP_ERR_INVALID_ARG;
+
+    uint8_t header[MPP_HEADER_SIZE];
+    size_t received = 0;
+    inet_err_t ioErr = data_recv(session, header, MPP_HEADER_SIZE, &received);
+
+    if (ioErr == INET_ERR_CLOSED) return received == 0 ? MPP_ERR_CLOSED : MPP_ERR_BAD_FRAME;
+    if (ioErr != INET_OK) return MPP_ERR_IO;
+
+    bool hasToken = false;
+    uint8_t opCode = 0;
+    uint32_t bodyLen = 0;
+    mpp_err_t err = decode_header(header, false, &hasToken, &opCode, &bodyLen);
+    
+    if (err != MPP_OK) return err;
+
+    uint8_t token[MPP_TOKEN_SIZE] = {0};
+    if (hasToken) {
+        ioErr = data_recv(session, token, MPP_TOKEN_SIZE, NULL);
+        if (ioErr == INET_ERR_CLOSED) return MPP_ERR_BAD_FRAME;
+        if (ioErr != INET_OK) return MPP_ERR_IO;
     }
-    list->size--;
-}
 
-/**
- * @fn free_music_list(musicId_list_t *list);
- * @brief Libère la mémoire allouée pour une liste de musiques
- * @param list Liste de musiques
- */
-void free_music_list(musicId_list_t *list) {
-    free(list->musicIds);
-    list->musicIds = NULL;
-    list->size = 0;
-}
+    uint8_t *body = NULL;
+    if (bodyLen > 0) {
+        body = malloc(bodyLen);
+        if (!body) return MPP_ERR_ALLOC;
 
-/**
- * @fn get_music_list_from_db(musicId_list_t *list, char *rfidId);
- * @brief Récupère la liste des musiques d'un utilisateur depuis la base de données
- * @param list La liste des musiques récupérée
- * @param rfidId L'identifiant RFID de l'utilisateur
- * @note Si l'utilisateur n'existe pas, la liste est vide
- */
-void get_music_list_from_db(musicId_list_t *list, char *rfidId) {
-    char filename[255];
-    sprintf(filename, "%s/%s/%s/%s", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, rfidId, MPP_DB_MUSIC_FILE);
-    FILE *file = fopen(filename, "rb");
-
-    // Si le fichier n'existe pas, on initialise la liste
-    if(file == NULL) {
-        init_music_list(list);
-        file = fopen(filename, "wb");
-        write_list_music(list, file);
-        fclose(file);
-        return;
-    }
-    read_list_music(list, file);
-    fclose(file);
-}
-
-/**
- * @fn add_music_to_db(music_t *music, char *rfidId);
- * @brief Ajoute une musique à la base de données
- * @param music La musique à ajouter
- * @param rfidId L'identifiant RFID de l'utilisateur
- * @return int 
- */
-int add_music_to_db(music_t *music, char *rfidId) {
-    char filename[255];
-    sprintf(filename, "%s/%s/%s/%s", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, rfidId, MPP_DB_MUSIC_FILE);
-    FILE *file = fopen(filename, "r+");
-    if(file == NULL) {
-        file = fopen(filename, "w+"); // On crée le fichier s'il n'existe pas
-        if(file == NULL) return -1;
-    }
-    // On écrit l'identifiant de la musique dans le fichier
-    musicId_list_t list;
-    read_list_music(&list, file);
-    int music_exists = search_music(&list, music->date.tv_sec);
-    if (music_exists == -1) add_music_id(&list, music->date.tv_sec);
-
-    fseek(file, 0, SEEK_SET); 
-    write_list_music(&list, file);
-    fclose(file);
-
-    // On écrit la musique dans un fichier séparé
-    sprintf(filename, "%s/%s/%s/%ld.mipi", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, rfidId, music->date.tv_sec);
-    file = fopen(filename, "w");
-
-    if(file == NULL) return -1;
-
-    write_music(music, file);
-    fclose(file);
-    return 0;
-}
-
-/**
- * @fn get_music_from_db(music_t *music, time_t musicId, char *rfidId);
- * @brief Récupère une musique depuis la base de données
- * @param music La musique récupérée
- * @param musicId L'identifiant de la musique à récupérer
- * @param rfidId L'identifiant RFID de l'utilisateur
- */
-void get_music_from_db(music_t *music, time_t musicId, char *rfidId) {
-    char filename[255];
-    sprintf(filename, "%s/%s/%s/%ld.mipi", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, rfidId, musicId);
-    FILE *file = fopen(filename, "rb");
-    if(file == NULL) {
-        return;
-    }
-    read_music(music, file);
-    fclose(file);
-
-}
-
-/**
- * @fn delete_music_from_db(time_t musicId, char *rfidId);
- * @brief Supprime une musique de la base de données
- * @param musicId L'identifiant de la musique à supprimer
- * @param rfidId L'identifiant RFID de l'utilisateur
- */
-void delete_music_from_db(time_t musicId, char *rfidId) {
-    char filename[255];
-    musicId_list_t list;
-
-    sprintf(filename, "%s/%s/%s/%ld.mipi", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, rfidId, musicId);
-    remove(filename);
-    sprintf(filename, "%s/%s/%s/%s", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, rfidId, MPP_DB_MUSIC_FILE);
-    FILE *file = fopen(filename, "rb+");
-
-    if(file == NULL) return; // Si le fichier n'existe pas, on ne fait rien
-    read_list_music(&list, file);
-    int index = search_music(&list, musicId);
-    if(index == -1) return; // Si la musique n'existe pas, on ne fait rien
-    remove_music_id(&list, index);
-    fseek(file, 0, SEEK_SET);
-    write_list_music(&list, file);
-    fclose(file);
-    free_music_list(&list);
-}
-
-/**
- * @fn search_music(musicId_list_t *list, time_t musicId);
- * @brief Fonction de recherche d'une musique dans une liste
- * @param list Liste d'identifiants de musiques
- * @param musicId L'identifiant de la musique à rechercher
- * @return int L'indice de la musique dans la liste, -1 si la musique n'est pas trouvée
- * @note La liste doit être initialisée avant d'appeler cette fonction
- */
-int search_music(musicId_list_t *list, time_t musicId) {
-    int i;
-    for(i = 0; i < list->size; i++) {
-        if(list->musicIds[i] == musicId) {
-            return i;
+        ioErr = data_recv(session, body, bodyLen, NULL);
+        if (ioErr != INET_OK) {
+            free(body);
+            return ioErr == INET_ERR_CLOSED ? MPP_ERR_BAD_FRAME : MPP_ERR_IO;
         }
     }
-    return -1;
+
+    outReq->opCode = (mpp_opcode_t)opCode;
+    outReq->hasToken = hasToken;
+    if (hasToken) memcpy(outReq->token, token, MPP_TOKEN_SIZE);
+    outReq->body = body;
+    outReq->bodyLen = bodyLen;
+    return MPP_OK;
 }
 
-/**
- * @fn get_username_from_db(char *username, char *rfidId);
- * @brief Récupère le nom d'utilisateur associé à un rfidId depuis la base de données
- * @param username Nom d'utilisateur récupéré
- * @param rfidId L'identifiant RFID de l'utilisateur
- * @note Si l'utilisateur n'existe pas, username est une chaîne vide
- * @warning La chaine username doit être allouée avant l'appel à cette fonction
- */
-void get_username_from_db(char *username, char *rfidId) {
-    char filename[255];  
-    sprintf(filename, "%s/%s", MPP_DB_FOLDER, MPP_DB_USER_FILE);
-    FILE *file = fopen(filename, "r");
-    if(file == NULL) {
-        username[0] = '\0';
-        return;
-    }
-    char line[50];
-    while(fgets(line, 50, file) != NULL) {
-        char *saveptr;
-        char *token = strtok_r(line, ":", &saveptr);
-        if(strcmp(token, rfidId) == 0) {
-            token = strtok_r(NULL, ":", &saveptr);
-            strcpy(username, token);
-            fclose(file);
-            return;
+mpp_err_t mpp_send_response(session_t *session, const mpp_response_t *resp) {
+    if (!session || session->fd < 0 || session->mode != SESSION_MODE_TCP || !resp) return MPP_ERR_INVALID_ARG;
+    return send_frame(session, MPP_FLAG_IS_RESPONSE, (uint8_t)resp->status, NULL, resp->body, resp->bodyLen);
+}
+
+mpp_err_t mpp_recv_response(session_t *session, mpp_response_t *outResp) {
+    if (outResp) memset(outResp, 0, sizeof(*outResp));
+    if (!session || session->fd < 0 || session->mode != SESSION_MODE_TCP || !outResp) return MPP_ERR_INVALID_ARG;
+
+    uint8_t header[MPP_HEADER_SIZE];
+    size_t received = 0;
+    inet_err_t ioErr = data_recv(session, header, MPP_HEADER_SIZE, &received);
+    
+    if (ioErr == INET_ERR_CLOSED) return received == 0 ? MPP_ERR_CLOSED : MPP_ERR_BAD_FRAME;
+    if (ioErr != INET_OK) return MPP_ERR_IO;
+
+    bool hasToken = false;
+    uint8_t status = 0;
+    uint32_t bodyLen = 0;
+    mpp_err_t err = decode_header(header, true, &hasToken, &status, &bodyLen);
+    if (err != MPP_OK) return err;
+
+    uint8_t *body = NULL;
+    if (bodyLen > 0) {
+        body = malloc(bodyLen);
+        if (!body) return MPP_ERR_ALLOC;
+
+        ioErr = data_recv(session, body, bodyLen, NULL);
+        if (ioErr != INET_OK) {
+            free(body);
+            return ioErr == INET_ERR_CLOSED ? MPP_ERR_BAD_FRAME : MPP_ERR_IO;
         }
     }
+
+    outResp->status = (mpp_status_t)status;
+    outResp->body = body;
+    outResp->bodyLen = bodyLen;
+    return MPP_OK;
 }
 
-/**
- * @fn connect_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response);
- * @brief Gère une requête de connexion
- * @param sd Socket de dialogue du client
- * @param request  Requête MPP reçue
- * @param response Réponse MPP à envoyer
- */
-void connect_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response) {
-    // On vérifie que l'utilisateur est présent dans user.db
-    get_username_from_db(response->username, request->rfidId);
-    if(*response->username == '\0') {
-        CREATE_BAD_REQUEST(response);
-        return;
-    }
-    response->code = MPP_RESPONSE_OK;
+void mpp_reader_init(mpp_reader_t *reader, const uint8_t *data, size_t size) {
+    if (!reader) return;
+    reader->data = data;
+    reader->size = size;
+    reader->offset = 0;
 }
 
-/**
- * @fn list_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response);
- * @brief Gère une requête pour lister les musiques
- * @param sd  Socket de dialogue du client
- * @param request Requête MPP reçue
- * @param response Réponse MPP à envoyer
- * @note Si l'utilisateur n'existe pas, une reponse BAD_REQUEST est envoyée
- * @warning La listes des musique doit être libérée après utilisation
- */
-void list_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response) {
-    // On vérifie que l'utilisateur est présent dans user.db
-    get_username_from_db(response->username, request->rfidId);
-    if(*response->username == '\0') {
-        CREATE_BAD_REQUEST(response);
-        return;
-    }
-    // On récupère la liste des musiques
-    response->musicIds = (musicId_list_t *)malloc(sizeof(musicId_list_t));
-    get_music_list_from_db(response->musicIds, request->rfidId);
-    response->code = MPP_RESPONSE_OK;
+size_t mpp_reader_remaining(const mpp_reader_t *reader) {
+    if (!reader || reader->offset >= reader->size) return 0;
+    return reader->size - reader->offset;
 }
 
-/**
- * @fn add_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response);
- * @brief Gère une requête pour ajouter une musique
- * @param sd Socket du client
- * @param request requête MPP reçue
- * @param response reponse MPP à envoyer
- * @note Un fichier est crée pour chaque musique dans le dossier de l'utilisateur
- * @warning Si l'utilisateur n'existe pas, une reponse BAD_REQUEST est envoyée
- */
-void add_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response) {
-    // On vérifie que l'utilisateur est présent dans user.db
-    get_username_from_db(response->username, request->rfidId);
-    if(*response->username == '\0') {
-        CREATE_BAD_REQUEST(response);
-        return;
-    }
-    // On ajoute la musique à la base de données
-    add_music_to_db(request->music, request->rfidId);
-    response->code = MPP_RESPONSE_MUSIC_CREATED;
+mpp_err_t mpp_read_u8(mpp_reader_t *reader, uint8_t *outVal) {
+    if (!reader_is_valid(reader) || !outVal) return MPP_ERR_INVALID_ARG;
+    if (mpp_reader_remaining(reader) < 1) return MPP_ERR_BAD_FRAME;
+    *outVal = reader->data[reader->offset];
+    reader->offset += 1;
+    return MPP_OK;
 }
 
-/**
- * @fn get_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response);
- * @brief Gère une requête pour récupérer une musique
- * @param sd  Socket de dialogue du client
- * @param request Requête MPP reçue
- * @param response Réponse MPP à envoyer
- */
-void get_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response) {
-    // On vérifie que l'utilisateur est présent dans user.db
-    get_username_from_db(response->username, request->rfidId);
-    if(*response->username == '\0') {
-        CREATE_BAD_REQUEST(response);
-        return;
-    }
-    // On récupère la musique de la base de données
-    response->music = (music_t *)malloc(sizeof(music_t));
-    get_music_from_db(response->music, request->musicId, request->rfidId);
-    response->code = MPP_RESPONSE_OK;
+mpp_err_t mpp_read_u16(mpp_reader_t *reader, uint16_t *outVal) {
+    if (!reader_is_valid(reader) || !outVal) return MPP_ERR_INVALID_ARG;
+    if (mpp_reader_remaining(reader) < 2) return MPP_ERR_BAD_FRAME;
+    *outVal = read_u16_be(reader->data + reader->offset);
+    reader->offset += 2;
+    return MPP_OK;
 }
 
-/**
- * @fn delete_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response);
- * @brief Gère une requête pour supprimer une musique
- * @param sd  Socket de dialogue du client
- * @param request Requête MPP reçue
- * @param response Réponse MPP à envoyer
- */
-void delete_music_handler(socket_t *sd, mpp_request_t *request, mpp_response_t *response) {
-    // On vérifie que l'utilisateur est présent dans user.db
-    get_username_from_db(response->username, request->rfidId);
-    if(*response->username == '\0') {
-        CREATE_BAD_REQUEST(response);
-        return;
-    }
-    // On supprime la musique de la base de données
-    delete_music_from_db(request->musicId, request->rfidId);
-    response->code = MPP_RESPONSE_OK;
+mpp_err_t mpp_read_u32(mpp_reader_t *reader, uint32_t *outVal) {
+    if (!reader_is_valid(reader) || !outVal) return MPP_ERR_INVALID_ARG;
+    if (mpp_reader_remaining(reader) < 4) return MPP_ERR_BAD_FRAME;
+    *outVal = read_u32_be(reader->data + reader->offset);
+    reader->offset += 4;
+    return MPP_OK;
 }
 
-/**
- * @fn free_request(mpp_request_t *request);
- * @brief Libère une requête MPP
- * @param request Requête MPP
- */
-void free_request(mpp_request_t *request) {
-    if(request->music != NULL) free(request->music);
-    free(request);
+mpp_err_t mpp_read_bytes(mpp_reader_t *reader, void *outBuf, size_t len) {
+    if (!reader_is_valid(reader) || (!outBuf && len > 0)) return MPP_ERR_INVALID_ARG;
+    if (len > mpp_reader_remaining(reader)) return MPP_ERR_BAD_FRAME;
+    if (len == 0) return MPP_OK;
+    memcpy(outBuf, reader->data + reader->offset, len);
+    reader->offset += len;
+    return MPP_OK;
 }
 
-/**
- * @fn free_response(mpp_response_t *response);
- * @brief Libère une réponse MPP
- * @param response Réponse MPP
- */
-void free_response(mpp_response_t *response) {
-    if(response->music != NULL) free(response->music);
-    if(response->musicIds != NULL) free_music_list(response->musicIds);
-    free(response);
+mpp_err_t mpp_read_str8(mpp_reader_t *reader, char *outBuf, size_t outCap, size_t *outLen) {
+    if (!reader_is_valid(reader) || !outBuf) return MPP_ERR_INVALID_ARG;
+    if (mpp_reader_remaining(reader) < 1) return MPP_ERR_BAD_FRAME;
+
+    size_t len = reader->data[reader->offset];
+    if (len > mpp_reader_remaining(reader) - 1) return MPP_ERR_BAD_FRAME;
+
+    const uint8_t *strData = reader->data + reader->offset + 1;
+    if (len > 0 && memchr(strData, '\0', len) != NULL) return MPP_ERR_BAD_FRAME;
+    if (outCap <= len) return MPP_ERR_BUFFER_TOO_SMALL;
+
+    if (len > 0) memcpy(outBuf, strData, len);
+    outBuf[len] = '\0';
+    if (outLen) *outLen = len;
+    reader->offset += 1 + len;
+    return MPP_OK;
 }
 
-/**
- * @fn void create_user_directories();
- * @brief Crée un répertoire pour les utilisateurs
- * @note Si le fichier user.db n'existe pas, il est créé
- */
-void create_user_directories() {
-    char folder[255];
-    // read user.db
-    sprintf(folder, "%s/%s", MPP_DB_FOLDER, MPP_DB_USER_FILE);
-    // On vérifie que le fichier existe sinon on le crée
-    FILE *file = fopen(folder, "r");
-    if(file == NULL) {
-        file = fopen(folder, "w");
-        fclose(file);
-        return;
-    }
-    // Pour chaque ligne du fichier, on crée un répertoire
-    char line[50];
-    while(fgets(line, 50, file) != NULL) {
-        char *saveptr;
-        char *token = strtok_r(line, ":", &saveptr);
-        sprintf(folder, "%s/%s/%s", MPP_DB_FOLDER, MPP_DB_MUSIC_FOLDER, token);
-        mkdir(folder, 0777);
-    }
-    fclose(file);
+void mpp_writer_init(mpp_writer_t *writer, uint8_t *data, size_t capacity) {
+    if (!writer) return;
+    writer->data = data;
+    writer->capacity = capacity;
+    writer->offset = 0;
 }
 
-/**********************************************************************************************************************/
-/*                                           Private Fonction Definitions                                             */
-/**********************************************************************************************************************/
-
-/**
- * @fn serialize_music(music_t *music, buffer_t buffer);
- * @brief Sérialise une musique
- * @param music La musique à sérialiser
- * @param buffer Le buffer dans lequel sérialiser la musique
- * @note La musique est sérialisée de la manière suivante :
- * <date> <bpm>
- * <line> <noteid> <octave> <instrument> <time>
- * ...
- * P
- * <line> <noteid> <octave> <instrument> <time>
- * ...
- * P
- * <line> <noteid> <octave> <instrument> <time>
- * P
- * @warning La musique doit être initialisée avant d'appeler cette fonction
- */
-void serialize_music(music_t *music, buffer_t buffer) {
-    UNIMPLEMENTED("serialize_music");
+mpp_err_t mpp_write_u8(mpp_writer_t *writer, uint8_t val) {
+    if (!writer_is_valid(writer)) return MPP_ERR_INVALID_ARG;
+    if (writer_remaining(writer) < 1) return MPP_ERR_BUFFER_TOO_SMALL;
+    writer->data[writer->offset] = val;
+    writer->offset += 1;
+    return MPP_OK;
 }
 
-/**
- * @fn deserialize_music(char *token, music_t *music, char *saveptr);
- * @brief Désérialise une musique contenue dans un buffer
- * @param token La position dans le buffer ou se trouve la musique sérialisée
- * @param music La musique désérialisée
- * @warning La musique doit être initialisée avant d'appeler cette fonction
- */
-void deserialize_music(char *token, music_t *music) {
-    UNUSED(token);
-    UNUSED(music);
-    UNIMPLEMENTED("deserialize_music");
+mpp_err_t mpp_write_u16(mpp_writer_t *writer, uint16_t val) {
+    if (!writer_is_valid(writer)) return MPP_ERR_INVALID_ARG;
+    if (writer_remaining(writer) < 2) return MPP_ERR_BUFFER_TOO_SMALL;
+    write_u16_be(writer->data + writer->offset, val);
+    writer->offset += 2;
+    return MPP_OK;
 }
 
-/**
- * @fn void write_list_music(musicId_list_t *list, FILE *file);
- * @brief Ecrit une liste d'identifiants de musiques dans un fichier
- * @param list Liste d'identifiants de musiques
- * @param file Le fichier dans lequel écrire la liste
- */
-void write_list_music(musicId_list_t *list, FILE *file) {
-    int i;
-    int a = fwrite(&list->size, sizeof(int), 1, file);
-    for(i = 0; i < list->size; i++) {
-        a += fwrite(&list->musicIds[i], sizeof(time_t), 1, file);
-    }
+mpp_err_t mpp_write_u32(mpp_writer_t *writer, uint32_t val) {
+    if (!writer_is_valid(writer)) return MPP_ERR_INVALID_ARG;
+    if (writer_remaining(writer) < 4) return MPP_ERR_BUFFER_TOO_SMALL;
+    write_u32_be(writer->data + writer->offset, val);
+    writer->offset += 4;
+    return MPP_OK;
 }
 
-/**
- * @fn void read_list_music(musicId_list_t *list, FILE *file);
- * @brief Lit une liste d'identifiants de musiques depuis un fichier
- * @param list La liste d'identifiants de musiques
- * @param file Le fichier depuis lequel lire la liste
- */
-void read_list_music(musicId_list_t *list, FILE *file) {
-    UNIMPLEMENTED("read_list_music");
+mpp_err_t mpp_write_bytes(mpp_writer_t *writer, const void *buf, size_t len) {
+    if (!writer_is_valid(writer) || (!buf && len > 0)) return MPP_ERR_INVALID_ARG;
+    if (len > writer_remaining(writer)) return MPP_ERR_BUFFER_TOO_SMALL;
+    if (len == 0) return MPP_OK;
+    memcpy(writer->data + writer->offset, buf, len);
+    writer->offset += len;
+    return MPP_OK;
 }
 
-/**
- * @fn void write_music(music_t *music, FILE *file);
- * @param music  La musique à écrire
- * @param file   Le fichier dans lequel écrire la musique
- */
-void write_music(music_t *music, FILE *file) {
-    // On change de stragégie pour l'écriture des musiques
-    // On écrit la version sérialisée de la musique dans le fichier
-    // Plus légère et plus modulaire (si la structure de la musique change, on pourra toujours lire les anciennes musiques)
-    //fwrite(music, sizeof(music_t), 1, file);
-    char *buffer = (char *) malloc(sizeof(buffer_t));
-    serialize_music(music, buffer);
-    fprintf(file, "%s", buffer);
-    free(buffer);
-}
+mpp_err_t mpp_write_str8(mpp_writer_t *writer, const char *str, size_t len) {
+    if (!writer_is_valid(writer) || (!str && len > 0) || len > UINT8_MAX) return MPP_ERR_INVALID_ARG;
+    if (len > 0 && memchr(str, '\0', len) != NULL) return MPP_ERR_INVALID_ARG;
+    if (1 + len > writer_remaining(writer)) return MPP_ERR_BUFFER_TOO_SMALL;
 
-/**
- * @fn void read_music(music_t *music, FILE *file);
- * @brief Lit une musique depuis un fichier 
- * @param music La musique à remplir
- * @param file Le fichier depuis lequel lire la musique
- */
-void read_music(music_t *music, FILE *file) {
-    // On change de stragégie pour la lecture des musiques
-    // On lit la version sérialisée de la musique dans le fichier
-    // Plus légère et plus modulaire (si la structure de la musique change, on pourra toujours lire les anciennes musiques)
-    char *buffer = (char *) malloc(sizeof(buffer_t));
-    fread(buffer, sizeof(buffer_t), 1, file);
-    fprintf(stderr, "READ_MUSIC : %s\n", buffer);
-    fflush(stderr);
-    deserialize_music(buffer, music);
-    free(buffer);
+    writer->data[writer->offset] = (uint8_t)len;
+    if (len > 0) memcpy(writer->data + writer->offset + 1, str, len);
+    writer->offset += 1 + len;
+    return MPP_OK;
 }
-

@@ -1,197 +1,116 @@
 /**
- * \file    session.h
- * \brief   Fichier d'en-tête pour la bibliothèque session
- * \author  Lukas Grando
- * \version 2.0
-*/
-#ifndef _SESSION_H_
-#define _SESSION_H_
+ * @file session.h
+ * @brief Gestion des sessions
+ * @author Lukas Grando
+ * @version 2.0
+ */
+#ifndef INET_SESSION_H
+#define INET_SESSION_H
 
-#include <stdlib.h>
-#include <stdio.h>
-#include <string.h>
-#include <sys/types.h>
-#include <sys/socket.h>
 #include <arpa/inet.h>
-#include <netinet/in.h>
-#include <unistd.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/socket.h>
 
 /**
- * \struct socket_t
- * \brief  Structure contenant les informations d'une socket
- * \note   Cette structure est utilisée pour les sockets TCP et UDP 
- * \see   createSocket, createBindedSocket, connectToServer, createListeningSocket
-*/
+ * @enum inet_err_t
+ * @brief Codes d'erreurs unifiés pour la couche réseau
+ */
+typedef enum {
+    INET_OK = 0,               /*!< Opération réussie */
+    INET_ERR_INVALID_ARG = -1, /*!< Argument invalide (pointeur NULL, IP malformée, taille invalide) */
+    INET_ERR_ALLOC = -2,       /*!< Échec d'allocation mémoire */
+    INET_ERR_SOCKET = -3,      /*!< Échec de création ou de configuration de la socket */
+    INET_ERR_BIND = -4,        /*!< Échec d'attachement (bind) à l'adresse ou au port */
+    INET_ERR_LISTEN = -5,      /*!< Échec de mise en écoute TCP (listen) */
+    INET_ERR_CONNECT = -6,     /*!< Échec de connexion au serveur distant */
+    INET_ERR_ACCEPT = -7,      /*!< Échec d'acceptation d'une connexion cliente */
+    INET_ERR_CLOSED = -8,      /*!< Connexion fermée proprement par le pair distant (EOF) */
+    INET_ERR_IO = -9,          /*!< Erreur d'entrée/sortie réseau lors d'un envoi ou d'une réception */
+    INET_ERR_MODE = -10,       /*!< Opération incompatible avec le mode de la session (TCP vs UDP) */
+    INET_ERR_TOO_LARGE = -11   /*!< Message ou paquet dépassant la capacité maximale autorisée */
+} inet_err_t;
+
+/**
+ * @enum session_mode_t
+ * @brief Mode de transport de la session réseau
+ */
+typedef enum {
+    SESSION_MODE_TCP = SOCK_STREAM, /*!< Mode TCP */
+    SESSION_MODE_UDP = SOCK_DGRAM   /*!< Mode datagramme UDP */
+} session_mode_t;
+
+/**
+ * @struct session_t
+ * @brief Structure représentant une session de communication réseau (TCP ou UDP)
+ * @note Allouée par les constructeurs `session_*`, à libérer par l'appelant via `session_destroy()`.
+ */
 typedef struct {
-    int fd;  /*!< file descriptor de la socket */
-    short mode; /*!< mode de la socket (SOCK_STREAM/SOCK_DGRAM) */
-    struct sockaddr_in localAddr; /*!< structure sockaddr_in contenant l'adresse locale */
-    struct sockaddr_in remoteAddr; /*!< structure sockaddr_in contenant l'adresse distante */
-} socket_t;
+    int fd; /*!< Descripteur de fichier POSIX de la socket */
+    session_mode_t mode; /*!< Mode de la socket (SESSION_MODE_TCP ou SESSION_MODE_UDP) */
+    char localIp[INET_ADDRSTRLEN]; /*!< Adresse IPv4 locale sous forme textuelle */
+    uint16_t localPort; /*!< Port local (en ordre d'octets hôte) */
+    char peerIp[INET_ADDRSTRLEN]; /*!< Adresse IPv4 du pair distant (connecté en TCP ou cible/source en UDP) */
+    uint16_t peerPort; /*!< Port du pair distant (en ordre d'octets hôte) */
+    bool hasPeer; /*!< Vrai si peerIp et peerPort sont définis */
+} session_t;
 
 /**
- * \fn      socket_t *initSocket(int mode, int fd);
- * \brief   Initialisation d'une structure socket_t
- * \param   mode : mode de la socket à créer (SOCK_STREAM/SOCK_DGRAM)
- * \param   fd : file descriptor de la socket
- * \return  Un pointeur vers une structure socket_t contenant la socket créée
- * \note    Cette fonction est utilisée pour les sockets TCP et UDP
-*/
-socket_t *initSocket(int mode, int fd);
-
-/**
- * \fn      void freeSocket(socket_t *sock);
- * \brief   Libération de la mémoire allouée pour une structure socket_t ainsi que la fermeture de la socket
- * \param   sock : pointeur vers la structure socket_t à libérer
- * \note    Cette fonction est utilisée pour les sockets TCP et UDP
-*/
-void freeSocket(socket_t *sock);
-
-/**
- * \fn      socket_t *createSocket(int mode);
- * \brief   Création d'une socket en mode TCP ou UDP
- * \param   mode : mode de la socket à créer (SOCK_STREAM/SOCK_DGRAM)
- * \return  Un pointeur vers une structure socket_t contenant la socket créée
- * \note    Cette fonction est utilisée pour les sockets TCP et UDP
- * \see     socket_t
+ * @brief Convertit un code d'erreur réseau en chaîne descriptive constante
+ * @param err Code d'erreur réseau à convertir
+ * @return Chaîne de caractères constante décrivant l'erreur
  */
-socket_t *createSocket(int mode);
+const char *inet_strerror(inet_err_t err);
 
 /**
- * \fn      struct sockaddr_in createAddress(char *ip, int port);
- * \brief   Création d'une structure sockaddr_in à partir d'une adresse IP et d'un port
- * \param   ip : adresse ip
- * \param   port : port
- * \return  structure sockaddr_in 
-*/
-struct sockaddr_in createAddress(char *ip, int port);
-
-/**
- * \fn      socket_t *createListeningSocket(int mode, char *ip, int port, shot maxClients);
- * \brief   Création d'une socket en mode TCP ou UDP et bindée à une adresse IP et un port
- * \param   ip : adresse ip
- * \param   port : port
- * \param   maxClients : nombre maximum de clients en attente de connexion
- * \return  socket_t : structure contenant la socket créée
- * \see    socket_t
+ * @brief Crée et démarre un serveur TCP en écoute
+ * @param ipAddress Adresse IPv4 locale d'écoute
+ * @param port Port local d'écoute
+ * @param maxClients Taille maximale de la file d'attente de connexions
+ * @param outServer Pointeur de sortie recevant la session serveur allouée
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif (inet_err_t)
  */
-socket_t *createListeningSocket(char *ip, int port, short maxClients);
-
+inet_err_t session_listen(const char *ipAddress, uint16_t port, int maxClients, session_t **outServer);
 
 /**
- * \fn      socket_t *createBindedSocket(int mode, char *ip, int port);
- * \brief   Création d'une socket en mode TCP ou UDP et bindée à une adresse IP et un port
- * \param   mode : mode de la socket à créer (SOCK_STREAM/SOCK_DGRAM)
- * \param   ip : adresse ip
- * \param   port : port
- * \return  Un pointeur vers une structure socket_t contenant la socket créée
- * \see    socket_t
+ * @brief Accepte une connexion entrante sur un serveur TCP en écoute
+ * @param server Session serveur TCP en écoute
+ * @param outClient Pointeur de sortie recevant la session cliente allouée
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif (inet_err_t)
  */
-socket_t *createBindedSocket(int mode, char *ip, int port);
+inet_err_t session_accept(session_t *server, session_t **outClient);
 
 /**
- * \fn     int connectToServer(char *ip, int port);
- * \brief  Demande de connexion à un serveur
- * \param  ip : adresse ip du serveur
- * \param  port : port du serveur
- * \return Un pointeur vers une structure socket_t contenant la socket créée
- * \see    socket_t
+ * @brief Établit une connexion TCP vers un serveur distant
+ * @param ipAddress Adresse IPv4 du serveur distant
+ * @param port Port du serveur distant
+ * @param outClient Pointeur de sortie recevant la session cliente allouée
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif (inet_err_t)
  */
-socket_t *connectToServer(char *ip, int port);
+inet_err_t session_connect(const char *ipAddress, uint16_t port, session_t **outClient);
 
 /**
- * \fn     char *readFromSocket(socket_t *sock, int size, char *buff);
- * \brief  Lecture d'un message sur une socket
- * \param  sock : la structure socket_t contenant la socket
- * \param  size : taille du message à lire
- * \param  buff : buffer dans lequel on va stocker le message
- * \return buff : buffer dans lequel on a stocké le message
- * \note   Si buff est NULL, on alloue la mémoire
- * \warning Si buff n'est pas NULL, il faut libérer la mémoire après utilisation
-*/
-char *readFromSocket(socket_t *sock, int size, char *buff);
+ * @brief Crée une session UDP, optionnellement attachée (bind) à une adresse/port local
+ * @param bindIp Adresse IPv4 locale à laquelle attacher la socket
+ * @param bindPort Port local d'attachement
+ * @param outSession Pointeur de sortie recevant la session UDP allouée
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif (inet_err_t)
+ */
+inet_err_t session_create_udp(const char *bindIp, uint16_t bindPort, session_t **outSession);
 
 /**
- * \fn     char *recvFromSocket(socket_t *sock, int size, char *buff);
- * \brief  Lecture d'un message sur une socket UDP
- * \param  sock : la structure socket_t contenant la socket
- * \param  size : taille du message à lire
- * \param  buff : buffer dans lequel on va stocker le message
- * \note  Si buff est NULL, on alloue la mémoire
- * \note A n'utiliser que pour les sockets UDP
- * \warning Si buff n'est pas NULL, il faut libérer la mémoire après utilisation
- * \return buff : buffer dans lequel on a stocké le message
-*/
-char *recvFromSocket(socket_t *sock, int size, char *buff);
+ * @brief Définit ou met à jour le pair distant par défaut d'une session
+ * @param session Session réseau à mettre à jour
+ * @param peerIp Adresse IPv4 du pair distant
+ * @param peerPort Port du pair distant
+ * @return INET_OK en cas de succès, ou INET_ERR_INVALID_ARG si les paramètres sont invalides
+ */
+inet_err_t session_set_peer(session_t *session, const char *peerIp, uint16_t peerPort);
 
 /**
- * \fn     void writeToSocket(socket_t *sock, char *buff, int size);
- * \brief  Ecriture d'un message sur une socket
- * \param  sock : la structure socket_t contenant la socket
- * \param  buff : message à envoyer
-*/
-void writeToSocket(socket_t *sock, char *buff);
+ * @brief Ferme le descripteur de socket et libère la session allouée
+ * @param session Session à détruire
+ */
+void session_destroy(session_t *session);
 
-
-/**
- * \fn void sendToSocket(socket_t *sock, char *buff, char *ip, int port);
- * \brief Envoi d'un message à une adresse IP et un port donnés pour une socket UDP
- * \param sock : file descriptor de la socket
- * \param buff : message à envoyer
- * \param ip : adresse ip du destinataire
- * \param port : port du destinataire
- * \note Cette fonction est utilisée pour les sockets UDP
- * \see socket_t
-*/
-void sendToSocket(socket_t *sock, char *buff, char *ip, int port);
-
-/**
- * \fn    int acceptClient(int sock);
- * \brief Acceptation d'un client
- * \param sock : file descriptor de la socket
- * \return file descriptor de la socket du client accepté
-*/
-socket_t *acceptClient(socket_t *sock);
-
-/**
- * \fn   void getServerAddress(int argc, char **argv, char **ip, int *port);
- * \brief recupère l'adresse ip et le port du serveur depuis la ligne de commande
- * \param argc : nombre d'arguments
- * \param argv : tableau d'arguments 
- * \param ip : adresse ip du serveur (passée par adresse)
- * \param port : port du serveur (passé par adresse)
-*/
-void getServerAddress(int argc, char **argv, char **ip, short *port);
-
-
-/**
- * \fn    void printSocket(socket_t *sock);
- * \brief Affichage des informations d'une socket (mode, adresse locale, adresse distante)
- * \param sock : pointeur vers la structure socket_t à afficher
- * \note  Cette fonction est utilisée pour les sockets TCP et UDP
- * \see   socket_t
-*/
-void printSocket(socket_t *sock);
-
-
-/**
- * \fn    addr_t setLocalAddress(socket_t *sock);
- * \brief Récupération de l'adresse locale d'une socket et stockage dans la structure socket_t
- * \param sock : pointeur vers la structure socket_t
- * \return addr_t : structure contenant l'adresse locale
- * \note  Cette fonction est utilisée pour les sockets TCP et UDP
- * \see   socket_t
-*/
-struct sockaddr_in setLocalAddress(socket_t *sock);
-
-/**
- * \fn    addr_t getRemoteAddress(socket_t *sock);
- * \brief Récupération de l'adresse distante d'une socket et stockage dans la structure socket_t
- * \param sock : pointeur vers la structure socket_t
- * \return addr_t : structure contenant l'adresse distante
- * \note  Cette fonction est utilisée pour les sockets TCP et UDP
- * \see   socket_t
-*/
-struct sockaddr_in setRemoteAddress(socket_t *sock);
-
-#endif
+#endif /* INET_SESSION_H */

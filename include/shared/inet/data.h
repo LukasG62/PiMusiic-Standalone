@@ -1,57 +1,66 @@
 /**
  * @file data.h
+ * @brief Transport de données réseau
  * @author Lukas Grando
- * @brief Fichier d'en-tête pour la bliothèque data.
- * @version 1.0
- * @author Lukas Grando
+ * @version 2.0
  */
-
-#ifndef DATA_H
-#define DATA_H
+#ifndef INET_DATA_H
+#define INET_DATA_H
 
 #include "shared/inet/session.h"
-#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
 
-#ifdef DATA_DEBUG /*!< Si DATA_DEBUG est défini */
-    #define DATA_DEBUG_PRINT(...) fprintf(stderr, "[DATA_DEBUG] "); fprintf(stderr, __VA_ARGS__)
-#else
-    #define DATA_DEBUG_PRINT(...)
-#endif
+/** @brief Taille maximale d'un paquet binaire */
+#define DATA_MAX_PACKET_SIZE 262144U
 
-
-// Creation des types de données
-#define MAX_BUFF 262144 //!< Taille maximale du buffer (2^18) puissance proche de 2 de la taille maximale
-
-typedef char buffer_t[MAX_BUFF]; //!< Type de buffer
-typedef void* generic_t; //!< Type de donnée générique
-
-typedef void (*serialize_t)(generic_t, generic_t); //!< Fonction de sérialisation prenant en paramètre un pointeur vers une donnée générique et un pointeur vers un buffer.
+/** @brief Taille maximale d'un datagramme UDP */
+#define DATA_UDP_MAX_PAYLOAD 65507U
 
 /**
- * @fn void send_data(socket_t *socket, generic_t data, serialize_t serializeFunc, ...)
- * @brief Fonction permettant d'envoyer des données sérialisées.
- * @param socket La socket sur lequel envoyer les données.
- * @param data Les données à envoyer.
- * @param serializeFunc La fonction de sérialisation à utiliser pour envoyer les données.
- * @param ... Les arguments supplémentaires
- * @note Si serializeFunc est NULL, cela considére que data est un buffer_t
- * @note Si serializeFunc est NULL, cela considére que data est un buffer_t
- * @see send_data_DGRAM
- * @see send_data_stream
+ * @brief Envoie des octets bruts sur la session
+ * @param session Session active
+ * @param buffer Pointeur vers les octets à envoyer
+ * @param size Nombre d'octets à envoyer
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif
+ * @warning le tampon `buffer` doit rester valide jusqu'à la fin de l'appel
+ * @see inet_err_t, session_t
  */
-void send_data(socket_t *socket, generic_t data, serialize_t serializeFunc, ...);
+inet_err_t data_send(session_t *session, const void *buffer, size_t size);
 
 /**
- * @fn void recv_data(socket_t *socket, generic_t data, serialize_t dserializeFunc, ...)
- * @brief La fonction permettant de recevoir des données sérialisées.
- * @param socket La socket sur lequel recevoir les données.
- * @param data Les données à recevoir.
- * @param dserializeFunc La fonction de désérialisation à utiliser pour recevoir les données.
- * @param ... Les arguments supplémentaires
- * @note Si dserializeFunc est NULL, cela considére que data est un buffer_t
- * @see recv_data_DGRAM
- * @see recv_data_stream
+ * @brief Reçoit des octets bruts depuis la session
+ * @param session Session active
+ * @param buffer Tampon de destination pour les octets reçus
+ * @param size Nombre exact d'octets à lire en TCP, ou capacité maximale du tampon en UDP
+ * @param outReceived Pointeur optionnel recevant le nombre d'octets effectivement lus
+ * @return INET_OK en cas de succès, INET_ERR_CLOSED sur EOF TCP, ou un code d'erreur négatif
  */
-void recv_data(socket_t *socket, generic_t data, serialize_t dserializeFunc, ...);
+inet_err_t data_recv(session_t *session, void *buffer, size_t size, size_t *outReceived);
 
-#endif // DATA_H
+/**
+ * @brief Envoie un datagramme UDP vers une adresse IP et un port spécifiques
+ * @param session Session en mode SESSION_MODE_UDP
+ * @param buffer Pointeur vers le payload binaire à envoyer
+ * @param size Taille du datagramme en octets
+ * @param destIp Adresse IPv4 du destinataire
+ * @param destPort Port du destinataire
+ * @return INET_OK en cas de succès, ou un code d'erreur négatif (inet_err_t)
+ */
+inet_err_t data_sendto(session_t *session, const void *buffer, size_t size, const char *destIp, uint16_t destPort);
+
+/**
+ * @brief Reçoit un datagramme UDP et récupère l'adresse et le port de l'émetteur
+ * @param session Session en mode SESSION_MODE_UDP
+ * @param buffer Tampon de réception du datagramme
+ * @param maxSize Capacité maximale du tampon en octets
+ * @param outReceived Pointeur optionnel recevant le nombre d'octets copiés
+ * @param srcIpOut Tampon optionnel pour recevoir l'adresse IPv4 de l'émetteur
+ * @param srcIpLen Taille du tampon srcIpOut
+ * @param srcPortOut Pointeur optionnel recevant le port de l'émetteur
+ * @return INET_OK en cas de succès, INET_ERR_TOO_LARGE si le datagramme a été tronqué, ou un code d'erreur
+ */
+inet_err_t data_recvfrom(session_t *session, void *buffer, size_t maxSize, size_t *outReceived, char *srcIpOut, size_t srcIpLen, uint16_t *srcPortOut);
+
+
+#endif /* INET_DATA_H */

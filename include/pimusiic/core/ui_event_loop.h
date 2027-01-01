@@ -6,7 +6,7 @@
 #ifndef UI_EVENT_LOOP_H
 #define UI_EVENT_LOOP_H
 
-#include "shared/core/core.h"
+#include "pimusiic/core/core.h"
 #include "pimusiic/event/event.h"
 #include "pimusiic/event/event_queue.h"
 #include "pimusiic/ui/base/ui_common.h"
